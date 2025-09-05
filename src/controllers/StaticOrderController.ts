@@ -2,39 +2,43 @@ import { Request, Response } from "express";
 import StaticOrder from "../models/staticOrder";
 
 const createStaticOrder = async (req: Request, res: Response) => {
-    try {
-        // Validate request body
-        const { staticOrder, name, phoneNumber, location, deliveryLocation, additionalInfo } = req.body; // replace with actual fields
-        if (!staticOrder || !name || !phoneNumber || !deliveryLocation) {
-            return res.status(400).json({ message: "Required fields are missing" });
-        }
+  try {
+      // Validate request body
+      const { staticOrder, name, phoneNumber, location, deliveryLocation, additionalInfo } = req.body;
+      if (!staticOrder || !name || !phoneNumber || !deliveryLocation) {
+          return res.status(400).json({ message: "Required fields are missing" });
+      }
 
-        const newStaticOrder = new StaticOrder(req.body);
-        await newStaticOrder.save();
+      const newStaticOrder = new StaticOrder(req.body);
+      await newStaticOrder.save();
 
-        // Auto-assign static order to delivery personnel in same area/location
-        try {
-            const area = req.body.deliveryLocation || req.body.location;
-            if (area) {
-                const deliveryUser = await require("../models/user").default.findOne({ role: "delivery", areaName: new RegExp(area, "i") });
-                if (deliveryUser) {
-                    newStaticOrder.deliveryPersonnel = deliveryUser._id;
-                    await newStaticOrder.save();
-                }
-            }
-        } catch (autoErr) {
-            console.log("Auto-assign static order failed", autoErr);
-        }
+      // Auto-assign static order to delivery personnel in same area/location
+      try {
+          // Fix: Handle the undefined case properly
+          const locationValue = req.body.deliveryLocation || req.body.location || "";
+          const rawArea = locationValue.toString();
+          const area = rawArea.trim();
+          
+          if (area) {
+              const deliveryUser = await require("../models/user").default.findOne({ role: "delivery", areaName: new RegExp(area, "i") });
+              if (deliveryUser) {
+                  newStaticOrder.deliveryPersonnel = deliveryUser._id;
+                  await newStaticOrder.save();
+              }
+          }
+      } catch (autoErr) {
+          console.log("Auto-assign static order failed", autoErr);
+      }
 
-        res.status(201).json(newStaticOrder.toObject());
-    } catch (error:any) {
-        console.error("Error posting Static Order to backend:", error);
-        if (error.name === "ValidationError") {
-            res.status(400).json({ message: "Validation Error", details: error });
-        } else {
-            res.status(500).json({ message: "Internal Server Error" });
-        }
-    }
+      res.status(201).json(newStaticOrder.toObject());
+  } catch (error:any) {
+      console.error("Error posting Static Order to backend:", error);
+      if (error.name === "ValidationError") {
+          res.status(400).json({ message: "Validation Error", details: error });
+      } else {
+          res.status(500).json({ message: "Internal Server Error" });
+      }
+  }
 };
 
 const getAllStaticOrders = async (req: Request, res: Response) => {

@@ -12,9 +12,11 @@ const menuItemSchema = new mongoose.Schema({
 
 export type MenuItemType = InferSchemaType<typeof menuItemSchema>;
 
+// models/restaurant.js
 const restaurantSchema = new mongoose.Schema({
   user: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   restaurantName: { type: String, required: true },
+  phoneNumber: { type: String, required: true }, // Add this line
   areaName: { type: String, required: true },
   location: { type: String, required: true },
   estimateDeliveryTime: { type: Number, required: false },

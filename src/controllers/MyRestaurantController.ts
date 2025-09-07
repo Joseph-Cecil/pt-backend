@@ -56,6 +56,7 @@ const updateMyRestaurant = async (req: Request, res: Response) => {
     }
 
     restaurant.restaurantName = req.body.restaurantName;
+    restaurant.phoneNumber = req.body.phoneNumber;
     restaurant.areaName = req.body.areaName;
     restaurant.location = req.body.location;
     restaurant.estimateDeliveryTime = req.body.estimateDeliveryTime;

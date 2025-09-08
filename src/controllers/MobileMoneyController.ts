@@ -29,8 +29,8 @@ export const createRequest = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
-    // Simple fee model: 1.5% capped at 20
-    const fee = Math.min(20, Math.max(1, Math.round(amount * 0.015 * 100) / 100));
+    // Simple fee model: 3% capped at 20
+    const fee = Math.min(20, Math.max(1, Math.round(amount * 0.030 * 100) / 100));
 
     const deliveryPersonnel = await autoAssignDelivery(user.areaName || undefined);
 

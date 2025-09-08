@@ -9,7 +9,8 @@ const getMyorders = async (req: Request, res: Response) => {
   try {
     const orders = await Order.find({ user: req.userId })
       .populate("restaurant")
-      .populate("user");
+      .populate("user")
+      .populate("deliveryPersonnel");
 
       res.json(orders)
   } catch (error) {
@@ -111,6 +112,8 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       status: "pending",
       deliveryDetails: checkoutSessionRequest.deliveryDetails,
       totalAmount: checkoutSessionRequest.totalAmount,
+      deliveryFee: (req.body as any).deliveryFee || 0,
+      serviceFee: (req.body as any).serviceFee || 0,
       cartItems: checkoutSessionRequest.cartItems,
       createdAt: new Date(),
     });

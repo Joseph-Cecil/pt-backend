@@ -20,6 +20,8 @@ const orderSchema = new mongoose.Schema({
         }
     ],
     totalAmount:Number,
+    deliveryFee: { type: Number, default: 0 },
+    serviceFee: { type: Number, default: 0 },
     paidAmount: { type: Number },
     deliveryPersonnel: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     status: {
@@ -32,6 +34,12 @@ const orderSchema = new mongoose.Schema({
         createdAt: { type: Date }
     },
     createdAt: {type: Date, default: Date.now},
+    updatedAt: {type: Date, default: Date.now},
+});
+
+orderSchema.pre("save", function(next) {
+  (this as any).updatedAt = new Date();
+  next();
 });
 
 const Order = mongoose.model("Order", orderSchema);

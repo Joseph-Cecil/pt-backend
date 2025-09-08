@@ -2,6 +2,8 @@ import Order from "../models/order";
 import Restaurant from "../models/restaurant";
 import { Request, Response } from "express";
 import User from "../models/user";
+import Settings from "../models/settings";
+import Payout from "../models/payout";
 
 const getOrder = async (req: Request, res: Response) => {
     try {
@@ -133,3 +135,223 @@ const disableAllRestaurants = async (_req: Request, res: Response) => {
 };
 
 export default { getAllOrders, adminUpdateOrderStatus, getOrder, verifyRestaurant, disableRestaurant, disableAllRestaurants };
+
+// Settings handlers
+export const getSettings = async (_req: Request, res: Response) => {
+  try {
+    let settings = await Settings.findOne();
+    if (!settings) {
+      settings = await Settings.create({});
+    }
+    return res.json(settings);
+  } catch (e) {
+    console.log(e);
+    return res.status(500).json({ message: "unable to get settings" });
+  }
+};
+
+export const updateSettings = async (req: Request, res: Response) => {
+  try {
+    const { deliveryFeePercentage, serviceFeePercentage, effectiveFrom, defaultDeliveryFee, defaultServiceFeePercent, mobileMoneyFeeSharePercentage } = req.body as any;
+    let settings = await Settings.findOne();
+    if (!settings) settings = new Settings({});
+    if (typeof deliveryFeePercentage === "number") settings.deliveryFeePercentage = deliveryFeePercentage;
+    if (typeof serviceFeePercentage === "number") settings.serviceFeePercentage = serviceFeePercentage;
+    if (typeof defaultDeliveryFee === "number") settings.defaultDeliveryFee = defaultDeliveryFee;
+    if (typeof defaultServiceFeePercent === "number") settings.defaultServiceFeePercent = defaultServiceFeePercent;
+    if (typeof mobileMoneyFeeSharePercentage === "number") settings.mobileMoneyFeeSharePercentage = mobileMoneyFeeSharePercentage;
+    if (effectiveFrom) settings.effectiveFrom = new Date(effectiveFrom);
+    await settings.save();
+    return res.json(settings);
+  } catch (e) {
+    console.log(e);
+    return res.status(500).json({ message: "unable to update settings" });
+  }
+};
+
+// Compute or fetch payouts for a given ISO week (Saturday end)
+export const listPayouts = async (req: Request, res: Response) => {
+  try {
+    const { weekStart, weekEnd } = req.query as any;
+    // Determine week range: default to current week Monday..Saturday 23:59
+    const now = new Date();
+    const start = weekStart ? new Date(weekStart) : (() => {
+      const d = new Date(now);
+      const day = d.getDay();
+      const diffToMonday = (day === 0 ? -6 : 1) - day; // Monday start
+      d.setDate(d.getDate() + diffToMonday);
+      d.setHours(0,0,0,0);
+      return d;
+    })();
+    const end = weekEnd ? new Date(weekEnd) : (() => {
+      const d = new Date(start);
+      // Saturday end
+      d.setDate(d.getDate() + 5);
+      d.setHours(23,59,59,999);
+      return d;
+    })();
+
+    // Get settings for percentages
+    const settings = await Settings.findOne();
+    const deliveryPct = (settings?.deliveryFeePercentage ?? 50) / 100;
+    const servicePct = (settings?.serviceFeePercentage ?? 50) / 100;
+    const defaultDeliveryFee = settings?.defaultDeliveryFee ?? 5;
+    const defaultServiceFeePercent = (settings?.defaultServiceFeePercent ?? 0) / 100;
+    const mmSharePct = (settings?.mobileMoneyFeeSharePercentage ?? 60) / 100;
+
+    // Aggregate orders within range grouped by deliveryPersonnel
+    const pipeline: any[] = [
+      { $match: { updatedAt: { $gte: start, $lte: end }, status: { $in: ["paid","delivered"] } } },
+      { $group: {
+          _id: "$deliveryPersonnel",
+          ordersCount: { $sum: 1 },
+          totalDeliveryFees: { $sum: { $cond: [ { $gt: [ { $ifNull: ["$deliveryFee", 0] }, 0 ] }, { $ifNull: ["$deliveryFee", 0] }, defaultDeliveryFee ] } },
+          totalServiceFees: { $sum: { $cond: [ { $gt: [ { $ifNull: ["$serviceFee", 0] }, 0 ] }, { $ifNull: ["$serviceFee", 0] }, { $multiply: [ { $ifNull: ["$paidAmount", "$totalAmount"] }, defaultServiceFeePercent ] } ] } }
+        }
+      },
+    ];
+    const grouped = await (Order as any).aggregate(pipeline);
+
+    // Aggregate mobile money fees grouped by deliveryPersonnel
+    const MobileMoneyRequest = require("../models/mobileMoneyRequest").default as any;
+    const mmGrouped = await MobileMoneyRequest.aggregate([
+      { $match: { updatedAt: { $gte: start, $lte: end }, status: "completed" } },
+      { $group: { _id: "$deliveryPersonnel", totalMMFees: { $sum: { $ifNull: ["$fee", 0] } }, count: { $sum: 1 } } }
+    ]);
+    const mmMap = new Map<string, any>(mmGrouped.filter((g:any)=>g._id).map((g:any)=>[String(g._id), g]));
+
+    // Upsert payouts per personnel for week
+    const results: any[] = [];
+    for (const g of grouped) {
+      if (!g._id) continue;
+      const deliveryShare = (g.totalDeliveryFees || 0) * deliveryPct;
+      const serviceShare = (g.totalServiceFees || 0) * servicePct;
+      const mm = mmMap.get(String(g._id));
+      const mmShare = ((mm?.totalMMFees || 0) * mmSharePct);
+      const amountDue = Math.round((deliveryShare + serviceShare + mmShare) * 100) / 100;
+      const payout = await Payout.findOneAndUpdate(
+        { deliveryPersonnel: g._id, weekStart: start, weekEnd: end },
+        {
+          $setOnInsert: { currency: "GHS" },
+          $set: {
+            amountDue,
+            breakdown: {
+              ordersCount: g.ordersCount || 0,
+              deliveryFeeShare: Math.round(deliveryShare * 100) / 100,
+              serviceFeeShare: Math.round(serviceShare * 100) / 100,
+              mmFeeShare: Math.round(mmShare * 100) / 100,
+            },
+          },
+        },
+        { new: true, upsert: true }
+      );
+      await payout.populate("deliveryPersonnel");
+      results.push(payout);
+    }
+
+    // Also include any existing payouts in range (e.g., already paid) that may have no orders this week
+    const existing = await Payout.find({ weekStart: start, weekEnd: end }).populate("deliveryPersonnel");
+    const mergedMap = new Map(existing.map((p: any) => [p.deliveryPersonnel.toString(), p]));
+    for (const r of results) mergedMap.set(r.deliveryPersonnel._id.toString(), r);
+
+    return res.json({ weekStart: start, weekEnd: end, payouts: Array.from(mergedMap.values()) });
+  } catch (e) {
+    console.log(e);
+    return res.status(500).json({ message: "unable to list payouts" });
+  }
+};
+
+export const togglePayoutPaid = async (req: Request, res: Response) => {
+  try {
+    const { payoutId } = req.params as any;
+    const payout = await Payout.findById(payoutId);
+    if (!payout) return res.status(404).json({ message: "payout not found" });
+    payout.isPaid = !payout.isPaid;
+    payout.paidAt = payout.isPaid ? new Date() : undefined;
+    await payout.save();
+    await payout.populate("deliveryPersonnel");
+    return res.json(payout);
+  } catch (e) {
+    console.log(e);
+    return res.status(500).json({ message: "unable to toggle payout" });
+  }
+};
+
+// Aggregated analytics endpoint for superadmin
+export const getAnalytics = async (_req: Request, res: Response) => {
+  try {
+    const settings = await Settings.findOne();
+    const defaultDeliveryFee = settings?.defaultDeliveryFee ?? 5;
+    const defaultServiceFeePercent = (settings?.defaultServiceFeePercent ?? 0) / 100;
+
+    const now = new Date();
+    const todayStart = new Date(now); todayStart.setHours(0,0,0,0);
+    const weekStart = new Date(now); const day = weekStart.getDay(); const diffToMonday = (day === 0 ? -6 : 1) - day; weekStart.setDate(weekStart.getDate() + diffToMonday); weekStart.setHours(0,0,0,0);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+
+    // Helper to compute delivery/service fees and paid vs total using defaults when missing
+    const feesProjection = {
+      $project: {
+        deliveryFeeFinal: { $cond: [ { $gt: [ { $ifNull: ["$deliveryFee", 0] }, 0 ] }, { $ifNull: ["$deliveryFee", 0] }, defaultDeliveryFee ] },
+        serviceFeeFinal: { $cond: [ { $gt: [ { $ifNull: ["$serviceFee", 0] }, 0 ] }, { $ifNull: ["$serviceFee", 0] }, { $multiply: [ { $ifNull: ["$paidAmount", "$totalAmount"] }, defaultServiceFeePercent ] } ] },
+        paidAmountFinal: { $ifNull: ["$paidAmount", 0] },
+        totalAmount: 1,
+        status: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      }
+    } as any;
+
+    async function summarizeOrders(rangeStart: Date) {
+      const pipe = [
+        { $match: { updatedAt: { $gte: rangeStart } } },
+        feesProjection,
+        { $group: { _id: null, count: { $sum: 1 }, delivered: { $sum: { $cond: [ { $eq: ["$status", "delivered"] }, 1, 0 ] } }, totalRevenue: { $sum: "$totalAmount" }, paidRevenue: { $sum: "$paidAmountFinal" }, deliveryFees: { $sum: "$deliveryFeeFinal" }, serviceFees: { $sum: "$serviceFeeFinal" } } }
+      ];
+      const [doc] = await (Order as any).aggregate(pipe);
+      return doc || { count: 0, delivered: 0, totalRevenue: 0, paidRevenue: 0, deliveryFees: 0, serviceFees: 0 };
+    }
+
+    async function summarizeOrdersAll() {
+      const pipe = [ feesProjection, { $group: { _id: null, count: { $sum: 1 }, delivered: { $sum: { $cond: [ { $eq: ["$status", "delivered"] }, 1, 0 ] } }, totalRevenue: { $sum: "$totalAmount" }, paidRevenue: { $sum: "$paidAmountFinal" }, deliveryFees: { $sum: "$deliveryFeeFinal" }, serviceFees: { $sum: "$serviceFeeFinal" } } } ];
+      const [doc] = await (Order as any).aggregate(pipe);
+      return doc || { count: 0, delivered: 0, totalRevenue: 0, paidRevenue: 0, deliveryFees: 0, serviceFees: 0 };
+    }
+
+    const today = await summarizeOrders(todayStart);
+    const week = await summarizeOrders(weekStart);
+    const month = await summarizeOrders(monthStart);
+    const year = await summarizeOrders(yearStart);
+    const allTime = await summarizeOrdersAll();
+
+    // Delivery personnel counts
+    const deliveryCount = await User.countDocuments({ role: "delivery" });
+    const shopCount = await Restaurant.countDocuments({ verified: true, disabled: { $ne: true } });
+
+    // Mobile money analytics
+    const mmPipe = (start: Date) => ([ { $match: { createdAt: { $gte: start } } }, { $group: { _id: null, count: { $sum: 1 }, totalAmount: { $sum: "$amount" }, totalFees: { $sum: "$fee" } } } ]);
+    const MobileMoneyRequest = require("../models/mobileMoneyRequest").default as any;
+    const [mmToday] = await MobileMoneyRequest.aggregate(mmPipe(todayStart));
+    const [mmWeek] = await MobileMoneyRequest.aggregate(mmPipe(weekStart));
+    const [mmMonth] = await MobileMoneyRequest.aggregate(mmPipe(monthStart));
+    const [mmYear] = await MobileMoneyRequest.aggregate(mmPipe(yearStart));
+    const [mmAll] = await MobileMoneyRequest.aggregate([{ $group: { _id: null, count: { $sum: 1 }, totalAmount: { $sum: "$amount" }, totalFees: { $sum: "$fee" } } }]);
+
+    return res.json({
+      orders: { today, week, month, year, allTime },
+      mobileMoney: {
+        today: mmToday || { count: 0, totalAmount: 0, totalFees: 0 },
+        week: mmWeek || { count: 0, totalAmount: 0, totalFees: 0 },
+        month: mmMonth || { count: 0, totalAmount: 0, totalFees: 0 },
+        year: mmYear || { count: 0, totalAmount: 0, totalFees: 0 },
+        allTime: mmAll || { count: 0, totalAmount: 0, totalFees: 0 }
+      },
+      counts: { deliveryPersonnel: deliveryCount, shops: shopCount }
+    });
+  } catch (e) {
+    console.log(e);
+    return res.status(500).json({ message: "unable to get analytics" });
+  }
+};
+

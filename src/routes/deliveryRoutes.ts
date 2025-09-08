@@ -1,5 +1,5 @@
 import express from "express";
-import DeliveryController from "../controllers/DeliveryController";
+import DeliveryController, { getMyWeeklyPayout } from "../controllers/DeliveryController";
 import OrderController from "../controllers/OrderController";
 import { authenticate, authorize } from "../middleware/auth";
 
@@ -10,6 +10,7 @@ router.post("/orders/:orderId/assign", authenticate, authorize("delivery", "supe
 router.patch("/orders/:orderId/status", authenticate, authorize("delivery", "superadmin"), OrderController.updateOrderStatusByDelivery);
 router.patch("/orders/:orderId/reassign", authenticate, authorize("superadmin"), DeliveryController.reassignOrder);
 router.get("/personnel", authenticate, authorize("superadmin"), DeliveryController.listDeliveryPersonnel);
+router.get("/payout/weekly", authenticate, authorize("delivery", "superadmin"), getMyWeeklyPayout);
 
 export default router;
 

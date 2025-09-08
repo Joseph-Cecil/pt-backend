@@ -24,7 +24,7 @@ export const createRequest = async (req: Request, res: Response) => {
     const user = await User.findById(userId);
     if (!user) return res.sendStatus(404);
 
-    const { type, network, amount, notes, phoneNumber, customerName } = req.body;
+    const { type, network, amount, notes, phoneNumber, customerName, streetName, houseNumber, areaName } = req.body;
     if (!type || !network || !amount || !phoneNumber || !customerName) {
       return res.status(400).json({ message: "Missing required fields" });
     }
@@ -42,9 +42,9 @@ export const createRequest = async (req: Request, res: Response) => {
       fee,
       customerName,
       phoneNumber,
-      areaName: user.areaName,
-      streetName: user.streetName,
-      houseNumber: user.houseNumber,
+      areaName: areaName || user.areaName,
+      streetName: streetName || user.streetName,
+      houseNumber: houseNumber || user.houseNumber,
       notes,
       status: deliveryPersonnel ? "assigned" : "pending",
       deliveryPersonnel

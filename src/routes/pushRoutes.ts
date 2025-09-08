@@ -7,6 +7,7 @@ const router = express.Router();
 router.post("/subscribe", authenticate, PushController.saveSubscription);
 router.delete("/unsubscribe", authenticate, PushController.removeSubscription);
 router.get("/status", authenticate, PushController.getSubscriptionStatus);
+router.post("/test", authenticate, PushController.sendTestNotification);
 
 export default router;
 

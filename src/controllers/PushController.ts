@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import User from "../models/user";
+import { sendPush } from "../utils/push";
 
 export const saveSubscription = async (req: Request, res: Response) => {
   try {
@@ -65,9 +66,34 @@ export const getSubscriptionStatus = async (req: Request, res: Response) => {
   }
 };
 
+export const sendTestNotification = async (req: Request, res: Response) => {
+  try {
+    const user = await User.findById((req as any).userId);
+    if (!user) return res.sendStatus(404);
+
+    const subscription = (user as any).pushSubscription;
+    if (!subscription || !subscription.endpoint) {
+      return res.status(400).json({ message: "User is not subscribed to push notifications" });
+    }
+
+    await sendPush(subscription, {
+      title: "Test Notification",
+      body: "Your push notifications are working!",
+      type: "status_update",
+      data: { sentAt: Date.now() }
+    });
+
+    return res.json({ ok: true, message: "Test push notification sent" });
+  } catch (err) {
+    console.error("Error sending test notification:", err);
+    return res.status(500).json({ message: "Failed to send test notification" });
+  }
+};
+
 export default { 
   saveSubscription, 
   removeSubscription, 
-  getSubscriptionStatus 
+  getSubscriptionStatus,
+  sendTestNotification
 };
 

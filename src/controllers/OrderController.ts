@@ -120,15 +120,27 @@ const createCheckoutSession = async (req: Request, res: Response) => {
 
     await newOrder.save();
 
-    // Auto-assign order to delivery personnel in same area
+    // Auto-assign order to delivery personnel (prefer by areaName, fallback to random)
     try {
       const area = checkoutSessionRequest.deliveryDetails?.areaName;
+      let deliveryUser = null;
+      
+      // First try to find delivery personnel in same area
       if (area) {
-        const deliveryUser = await User.findOne({ role: "delivery", areaName: new RegExp(area, "i") });
-        if (deliveryUser) {
-          newOrder.deliveryPersonnel = deliveryUser._id as any;
-          await newOrder.save();
+        deliveryUser = await User.findOne({ role: "delivery", areaName: new RegExp(area, "i") });
+      }
+      
+      // If no delivery personnel in same area, assign randomly
+      if (!deliveryUser) {
+        const allDeliveryPersonnel = await User.find({ role: "delivery" });
+        if (allDeliveryPersonnel.length > 0) {
+          deliveryUser = allDeliveryPersonnel[Math.floor(Math.random() * allDeliveryPersonnel.length)];
         }
+      }
+      
+      if (deliveryUser) {
+        newOrder.deliveryPersonnel = deliveryUser._id as any;
+        await newOrder.save();
       }
     } catch (autoErr) {
       console.log("Auto-assign failed", autoErr);

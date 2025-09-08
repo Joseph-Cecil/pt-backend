@@ -12,19 +12,30 @@ const createStaticOrder = async (req: Request, res: Response) => {
       const newStaticOrder = new StaticOrder(req.body);
       await newStaticOrder.save();
 
-      // Auto-assign static order to delivery personnel in same area/location
+      // Auto-assign static order to delivery personnel (prefer by areaName, fallback to random)
       try {
-          // Fix: Handle the undefined case properly
           const locationValue = req.body.deliveryLocation || req.body.location || "";
           const rawArea = locationValue.toString();
           const area = rawArea.trim();
           
+          let deliveryUser = null;
+          
+          // First try to find delivery personnel in same area
           if (area) {
-              const deliveryUser = await require("../models/user").default.findOne({ role: "delivery", areaName: new RegExp(area, "i") });
-              if (deliveryUser) {
-                  newStaticOrder.deliveryPersonnel = deliveryUser._id;
-                  await newStaticOrder.save();
+              deliveryUser = await require("../models/user").default.findOne({ role: "delivery", areaName: new RegExp(area, "i") });
+          }
+          
+          // If no delivery personnel in same area, assign randomly
+          if (!deliveryUser) {
+              const allDeliveryPersonnel = await require("../models/user").default.find({ role: "delivery" });
+              if (allDeliveryPersonnel.length > 0) {
+                  deliveryUser = allDeliveryPersonnel[Math.floor(Math.random() * allDeliveryPersonnel.length)];
               }
+          }
+          
+          if (deliveryUser) {
+              newStaticOrder.deliveryPersonnel = deliveryUser._id;
+              await newStaticOrder.save();
           }
       } catch (autoErr) {
           console.log("Auto-assign static order failed", autoErr);

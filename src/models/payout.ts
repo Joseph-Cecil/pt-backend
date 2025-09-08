@@ -12,6 +12,8 @@ const payoutSchema = new mongoose.Schema({
     ordersCount: { type: Number, default: 0 },
     deliveryFeeShare: { type: Number, default: 0 },
     serviceFeeShare: { type: Number, default: 0 },
+    mmFeeShare: { type: Number, default: 0 },
+    staticFeeShare: { type: Number, default: 0 },
   },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }

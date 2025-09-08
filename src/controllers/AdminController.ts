@@ -193,8 +193,8 @@ export const listPayouts = async (req: Request, res: Response) => {
 
     // Get settings for percentages
     const settings = await Settings.findOne();
-    const deliveryPct = (settings?.deliveryFeePercentage ?? 50) / 100;
-    const servicePct = (settings?.serviceFeePercentage ?? 50) / 100;
+    const deliveryPct = (settings?.deliveryFeePercentage ?? 60) / 100;
+    const servicePct = (settings?.serviceFeePercentage ?? 60) / 100;
     const defaultDeliveryFee = settings?.defaultDeliveryFee ?? 5;
     const defaultServiceFeePercent = (settings?.defaultServiceFeePercent ?? 0) / 100;
     const mmSharePct = (settings?.mobileMoneyFeeSharePercentage ?? 60) / 100;
@@ -220,15 +220,29 @@ export const listPayouts = async (req: Request, res: Response) => {
     ]);
     const mmMap = new Map<string, any>(mmGrouped.filter((g:any)=>g._id).map((g:any)=>[String(g._id), g]));
 
+    // Aggregate static orders grouped by deliveryPersonnel
+    const StaticOrder = require("../models/staticOrder").default as any;
+    const staticGrouped = await StaticOrder.aggregate([
+      { $match: { updatedAt: { $gte: start, $lte: end }, status: { $in: ["paid","delivered"] } } },
+      { $group: { _id: "$deliveryPersonnel", staticOrdersCount: { $sum: 1 }, totalStaticDeliveryFees: { $sum: defaultDeliveryFee } } }
+    ]);
+    const staticMap = new Map<string, any>(staticGrouped.filter((g:any)=>g._id).map((g:any)=>[String(g._id), g]));
+
     // Upsert payouts per personnel for week
     const results: any[] = [];
+    const processedPersonnel = new Set<string>();
+    
+    // Process regular orders
     for (const g of grouped) {
       if (!g._id) continue;
+      processedPersonnel.add(String(g._id));
       const deliveryShare = (g.totalDeliveryFees || 0) * deliveryPct;
       const serviceShare = (g.totalServiceFees || 0) * servicePct;
       const mm = mmMap.get(String(g._id));
       const mmShare = ((mm?.totalMMFees || 0) * mmSharePct);
-      const amountDue = Math.round((deliveryShare + serviceShare + mmShare) * 100) / 100;
+      const staticOrder = staticMap.get(String(g._id));
+      const staticShare = ((staticOrder?.totalStaticDeliveryFees || 0) * deliveryPct);
+      const amountDue = Math.round((deliveryShare + serviceShare + mmShare + staticShare) * 100) / 100;
       const payout = await Payout.findOneAndUpdate(
         { deliveryPersonnel: g._id, weekStart: start, weekEnd: end },
         {
@@ -240,6 +254,35 @@ export const listPayouts = async (req: Request, res: Response) => {
               deliveryFeeShare: Math.round(deliveryShare * 100) / 100,
               serviceFeeShare: Math.round(serviceShare * 100) / 100,
               mmFeeShare: Math.round(mmShare * 100) / 100,
+              staticFeeShare: Math.round(staticShare * 100) / 100,
+            },
+          },
+        },
+        { new: true, upsert: true }
+      );
+      await payout.populate("deliveryPersonnel");
+      results.push(payout);
+    }
+    
+    // Process static orders for personnel not in regular orders
+    for (const staticOrderData of staticGrouped) {
+      if (!staticOrderData._id || processedPersonnel.has(String(staticOrderData._id))) continue;
+      const staticOrderShare = ((staticOrderData?.totalStaticDeliveryFees || 0) * deliveryPct);
+      const mm = mmMap.get(String(staticOrderData._id));
+      const mmShare = ((mm?.totalMMFees || 0) * mmSharePct);
+      const amountDue = Math.round((staticOrderShare + mmShare) * 100) / 100;
+      const payout = await Payout.findOneAndUpdate(
+        { deliveryPersonnel: staticOrderData._id, weekStart: start, weekEnd: end },
+        {
+          $setOnInsert: { currency: "GHS" },
+          $set: {
+            amountDue,
+            breakdown: {
+              ordersCount: 0,
+              deliveryFeeShare: 0,
+              serviceFeeShare: 0,
+              mmFeeShare: Math.round(mmShare * 100) / 100,
+              staticFeeShare: Math.round(staticOrderShare * 100) / 100,
             },
           },
         },

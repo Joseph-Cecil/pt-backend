@@ -77,8 +77,8 @@ export const getMyWeeklyPayout = async (req: Request, res: Response) => {
     end.setHours(23,59,59,999);
 
     const settings = await Settings.findOne();
-    const deliveryPct = (settings?.deliveryFeePercentage ?? 50) / 100;
-    const servicePct = (settings?.serviceFeePercentage ?? 50) / 100;
+    const deliveryPct = (settings?.deliveryFeePercentage ?? 60) / 100;
+    const servicePct = (settings?.serviceFeePercentage ?? 60) / 100;
     const defaultDeliveryFee = settings?.defaultDeliveryFee ?? 5;
     const defaultServiceFeePercent = (settings?.defaultServiceFeePercent ?? 0) / 100;
     const mmSharePct = (settings?.mobileMoneyFeeSharePercentage ?? 60) / 100;
@@ -104,8 +104,16 @@ export const getMyWeeklyPayout = async (req: Request, res: Response) => {
     ]);
     const mmShare = (mmAgg?.totalFees || 0) * mmSharePct;
 
-    const amountDue = Math.round((deliveryShare + serviceShare + mmShare) * 100) / 100;
-    return res.json({ weekStart: start, weekEnd: end, payout: { amountDue, isPaid: false, breakdown: { ordersCount: g?.ordersCount || 0, deliveryFeeShare: Math.round(deliveryShare * 100)/100, serviceFeeShare: Math.round(serviceShare * 100)/100, mmFeeShare: Math.round(mmShare * 100)/100 } } });
+    // Include static orders in weekly payout
+    const StaticOrder = require("../models/staticOrder").default as any;
+    const [staticAgg] = await StaticOrder.aggregate([
+      { $match: { deliveryPersonnel: new (require('mongoose').Types.ObjectId)(userId), updatedAt: { $gte: start, $lte: end }, status: { $in: ["paid","delivered"] } } },
+      { $group: { _id: null, totalFees: { $sum: defaultDeliveryFee } } }
+    ]);
+    const staticShare = (staticAgg?.totalFees || 0) * deliveryPct;
+
+    const amountDue = Math.round((deliveryShare + serviceShare + mmShare + staticShare) * 100) / 100;
+    return res.json({ weekStart: start, weekEnd: end, payout: { amountDue, isPaid: false, breakdown: { ordersCount: g?.ordersCount || 0, deliveryFeeShare: Math.round(deliveryShare * 100)/100, serviceFeeShare: Math.round(serviceShare * 100)/100, mmFeeShare: Math.round(mmShare * 100)/100, staticFeeShare: Math.round(staticShare * 100)/100 } } });
   } catch (e) {
     console.error(e);
     return res.status(500).json({ message: "Failed" });

@@ -137,6 +137,7 @@ const disableAllRestaurants = async (_req: Request, res: Response) => {
 export default { getAllOrders, adminUpdateOrderStatus, getOrder, verifyRestaurant, disableRestaurant, disableAllRestaurants };
 
 // Settings handlers
+// Settings handlers
 export const getSettings = async (_req: Request, res: Response) => {
   try {
     let settings = await Settings.findOne();
@@ -191,22 +192,18 @@ export const listPayouts = async (req: Request, res: Response) => {
       return d;
     })();
 
-    // Get settings for percentages
-    const settings = await Settings.findOne();
-    const deliveryPct = (settings?.deliveryFeePercentage ?? 60) / 100;
-    const servicePct = (settings?.serviceFeePercentage ?? 60) / 100;
-    const defaultDeliveryFee = settings?.defaultDeliveryFee ?? 5;
-    const defaultServiceFeePercent = (settings?.defaultServiceFeePercent ?? 0) / 100;
-    const mmSharePct = (settings?.mobileMoneyFeeSharePercentage ?? 60) / 100;
+    // Payout formula (fixed): 60% of 5 GHS per order + 60% of MM fees
+    // We intentionally ignore any configured delivery/service fees here per new rule
+    const deliveryPct = 0.60;
+    const perOrderBaseFee = 5;
+    const mmSharePct = 0.60;
 
     // Aggregate orders within range grouped by deliveryPersonnel
     const pipeline: any[] = [
       { $match: { updatedAt: { $gte: start, $lte: end }, status: { $in: ["paid","delivered"] } } },
       { $group: {
           _id: "$deliveryPersonnel",
-          ordersCount: { $sum: 1 },
-          totalDeliveryFees: { $sum: { $cond: [ { $gt: [ { $ifNull: ["$deliveryFee", 0] }, 0 ] }, { $ifNull: ["$deliveryFee", 0] }, defaultDeliveryFee ] } },
-          totalServiceFees: { $sum: { $cond: [ { $gt: [ { $ifNull: ["$serviceFee", 0] }, 0 ] }, { $ifNull: ["$serviceFee", 0] }, { $multiply: [ { $ifNull: ["$paidAmount", "$totalAmount"] }, defaultServiceFeePercent ] } ] } }
+          ordersCount: { $sum: 1 }
         }
       },
     ];
@@ -224,7 +221,7 @@ export const listPayouts = async (req: Request, res: Response) => {
     const StaticOrder = require("../models/staticOrder").default as any;
     const staticGrouped = await StaticOrder.aggregate([
       { $match: { updatedAt: { $gte: start, $lte: end }, status: { $in: ["paid","delivered"] } } },
-      { $group: { _id: "$deliveryPersonnel", staticOrdersCount: { $sum: 1 }, totalStaticDeliveryFees: { $sum: defaultDeliveryFee } } }
+      { $group: { _id: "$deliveryPersonnel", staticOrdersCount: { $sum: 1 } } }
     ]);
     const staticMap = new Map<string, any>(staticGrouped.filter((g:any)=>g._id).map((g:any)=>[String(g._id), g]));
 
@@ -236,13 +233,14 @@ export const listPayouts = async (req: Request, res: Response) => {
     for (const g of grouped) {
       if (!g._id) continue;
       processedPersonnel.add(String(g._id));
-      const deliveryShare = (g.totalDeliveryFees || 0) * deliveryPct;
-      const serviceShare = (g.totalServiceFees || 0) * servicePct;
+      const deliveryShare = (g.ordersCount || 0) * perOrderBaseFee * deliveryPct;
+      const serviceShare = 0; // per new formula service fees not included
       const mm = mmMap.get(String(g._id));
       const mmShare = ((mm?.totalMMFees || 0) * mmSharePct);
       const staticOrder = staticMap.get(String(g._id));
-      const staticShare = ((staticOrder?.totalStaticDeliveryFees || 0) * deliveryPct);
-      const amountDue = Math.round((deliveryShare + serviceShare + mmShare + staticShare) * 100) / 100;
+      const staticOrdersCount = staticOrder?.staticOrdersCount || 0;
+      const staticShare = (staticOrdersCount * perOrderBaseFee * deliveryPct);
+      const amountDue = Math.round((deliveryShare + mmShare + staticShare) * 100) / 100;
       const payout = await Payout.findOneAndUpdate(
         { deliveryPersonnel: g._id, weekStart: start, weekEnd: end },
         {
@@ -252,7 +250,7 @@ export const listPayouts = async (req: Request, res: Response) => {
             breakdown: {
               ordersCount: g.ordersCount || 0,
               deliveryFeeShare: Math.round(deliveryShare * 100) / 100,
-              serviceFeeShare: Math.round(serviceShare * 100) / 100,
+              serviceFeeShare: 0,
               mmFeeShare: Math.round(mmShare * 100) / 100,
               staticFeeShare: Math.round(staticShare * 100) / 100,
             },
@@ -267,7 +265,8 @@ export const listPayouts = async (req: Request, res: Response) => {
     // Process static orders for personnel not in regular orders
     for (const staticOrderData of staticGrouped) {
       if (!staticOrderData._id || processedPersonnel.has(String(staticOrderData._id))) continue;
-      const staticOrderShare = ((staticOrderData?.totalStaticDeliveryFees || 0) * deliveryPct);
+      const staticOrdersCount = staticOrderData?.staticOrdersCount || 0;
+      const staticOrderShare = (staticOrdersCount * perOrderBaseFee * deliveryPct);
       const mm = mmMap.get(String(staticOrderData._id));
       const mmShare = ((mm?.totalMMFees || 0) * mmSharePct);
       const amountDue = Math.round((staticOrderShare + mmShare) * 100) / 100;

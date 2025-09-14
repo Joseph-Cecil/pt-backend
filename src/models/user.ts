@@ -30,9 +30,14 @@ const userSchema = new mongoose.Schema({
     },
     role: {
         type: String,
-        enum: ["customer", "shop_owner", "delivery", "superadmin"],
+        enum: ["customer", "shop_owner", "delivery", "handler", "superadmin"],
         default: "customer",
         index: true
+    },
+    handlerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        required: false
     },
     pushSubscription: {
         endpoint: { type: String },
@@ -41,6 +46,8 @@ const userSchema = new mongoose.Schema({
             auth: { type: String }
         }
     }
+}, {
+    timestamps: true
 });
 
 const User = mongoose.model("User", userSchema);

@@ -1,11 +1,25 @@
-import webpush from "web-push";
+import admin from 'firebase-admin';
 
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY as string;
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY as string;
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:admin@example.com";
-
-if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
-  webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+// Initialize Firebase Admin SDK directly here
+if (!admin.apps.length) {
+  try {
+    // Prefer service account JSON from env (as base64 or JSON string)
+    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (serviceAccountJson) {
+      const parsed = JSON.parse(serviceAccountJson);
+      admin.initializeApp({
+        credential: admin.credential.cert(parsed as admin.ServiceAccount),
+      });
+    } else {
+      // Fallback to application default credentials
+      admin.initializeApp();
+    }
+  } catch (e) {
+    // Last resort fallback
+    if (!admin.apps.length) {
+      admin.initializeApp();
+    }
+  }
 }
 
 export interface PushNotificationPayload {
@@ -16,57 +30,168 @@ export interface PushNotificationPayload {
   data?: Record<string, any>;
 }
 
-export const sendPush = async (subscription: any, payload: PushNotificationPayload) => {
-  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
-    console.warn("VAPID keys not configured, skipping push notification");
-    return;
-  }
-  
-  if (!subscription || !subscription.endpoint) {
-    console.warn("Invalid subscription object, skipping push notification");
+export interface FCMTokenPayload {
+  token: string;
+  title: string;
+  body: string;
+  orderId?: string;
+  type: 'new_order' | 'status_update' | 'order_paid' | 'order_ready';
+  data?: Record<string, any>;
+}
+
+// Send FCM notification to a single token
+export const sendFCMNotification = async (fcmToken: string, payload: PushNotificationPayload) => {
+  if (!fcmToken) {
+    console.warn("FCM token not provided, skipping push notification");
     return;
   }
 
   try {
-    const notificationPayload = {
-      ...payload,
-      icon: '/logo.jpg',
-      badge: '/logo.jpg',
-      timestamp: Date.now(),
-      requireInteraction: payload.type === 'new_order',
-      actions: payload.type === 'new_order' ? [
-        {
-          action: 'view',
-          title: 'View Order'
-        }
-      ] : undefined
+    const message: admin.messaging.Message = {
+      token: fcmToken,
+      notification: {
+        title: payload.title,
+        body: payload.body,
+      },
+      data: {
+        type: payload.type,
+        orderId: payload.orderId || '',
+        ...payload.data,
+        timestamp: Date.now().toString(),
+      },
+      android: {
+        notification: {
+          icon: 'ic_notification',
+          color: '#FF6B35',
+          priority: 'high' as const,
+          channelId: 'ago_deliver_notifications',
+          clickAction: 'FLUTTER_NOTIFICATION_CLICK',
+        },
+      },
+      webpush: {
+        notification: {
+          icon: '/logo.jpg',
+          badge: '/logo.jpg',
+          requireInteraction: payload.type === 'new_order',
+          actions: payload.type === 'new_order' ? [
+            {
+              action: 'view',
+              title: 'View Order',
+              icon: '/logo.jpg'
+            },
+            {
+              action: 'dismiss',
+              title: 'Dismiss'
+            }
+          ] : undefined,
+        },
+        fcmOptions: {
+          link: payload.orderId ? `/orders/${payload.orderId}` : '/',
+        },
+      },
     };
 
-    await webpush.sendNotification(subscription, JSON.stringify(notificationPayload));
-    console.log(`Push notification sent successfully: ${payload.title}`);
+    const response = await admin.messaging().send(message);
+    console.log(`✅ FCM notification sent successfully: ${payload.title} (${response})`);
+    return response;
   } catch (err: any) {
-    console.error("Failed to send push notification:", err);
+    console.error("❌ Failed to send FCM notification:", err);
     
-    // If subscription is invalid, we should remove it
-    if (err.statusCode === 410) {
-      console.log("Subscription expired, should be removed from database");
-      throw new Error("SUBSCRIPTION_EXPIRED");
+    // Handle invalid tokens
+    if (err.code === 'messaging/invalid-registration-token' || 
+        err.code === 'messaging/registration-token-not-registered') {
+      console.log("FCM token is invalid or not registered, should be removed from database");
+      throw new Error("TOKEN_INVALID");
     }
+    
+    throw err;
   }
+};
+
+// Legacy function for backward compatibility (now uses FCM)
+export const sendPush = async (fcmToken: string, payload: PushNotificationPayload) => {
+  return sendFCMNotification(fcmToken, payload);
 };
 
 // Helper function to send notifications to multiple users
 export const sendPushToUsers = async (users: any[], payload: PushNotificationPayload) => {
-  const promises = users
-    .filter(user => user.pushSubscription)
-    .map(user => sendPush(user.pushSubscription, payload));
+  const fcmTokens = users
+    .filter(user => user.fcmToken)
+    .map(user => user.fcmToken);
   
+  if (fcmTokens.length === 0) {
+    console.log("No FCM tokens found for bulk notification");
+    return;
+  }
+
   try {
-    await Promise.allSettled(promises);
+    const message: admin.messaging.MulticastMessage = {
+      tokens: fcmTokens,
+      notification: {
+        title: payload.title,
+        body: payload.body,
+      },
+      data: {
+        type: payload.type,
+        orderId: payload.orderId || '',
+        ...payload.data,
+        timestamp: Date.now().toString(),
+      },
+      android: {
+        notification: {
+          icon: 'ic_notification',
+          color: '#FF6B35',
+          priority: 'high' as const,
+          channelId: 'ago_deliver_notifications',
+          clickAction: 'FLUTTER_NOTIFICATION_CLICK',
+        },
+      },
+      webpush: {
+        notification: {
+          icon: '/logo.jpg',
+          badge: '/logo.jpg',
+          requireInteraction: payload.type === 'new_order',
+          actions: payload.type === 'new_order' ? [
+            {
+              action: 'view',
+              title: 'View Order',
+              icon: '/logo.jpg'
+            },
+            {
+              action: 'dismiss',
+              title: 'Dismiss'
+            }
+          ] : undefined,
+        },
+        fcmOptions: {
+          link: payload.orderId ? `/orders/${payload.orderId}` : '/',
+        },
+      },
+    };
+
+    const response = await admin.messaging().sendEachForMulticast(message);
+    console.log(`✅ FCM multicast notification sent: ${response.successCount} successful, ${response.failureCount} failed`);
+
+    if (response.failureCount > 0) {
+      response.responses.forEach((resp: admin.messaging.SendResponse, idx: number) => {
+        if (!resp.success && resp.error) {
+          console.error(`Failed to send to token ${fcmTokens[idx]}:`, resp.error);
+          if (
+            (resp.error as any).code === 'messaging/invalid-registration-token' ||
+            (resp.error as any).code === 'messaging/registration-token-not-registered'
+          ) {
+            console.log(`Token ${fcmTokens[idx]} is invalid and should be removed`);
+          }
+        }
+      });
+    }
+
+    return response;
   } catch (error) {
-    console.error("Error sending bulk push notifications:", error);
+    console.error("Error sending bulk FCM notifications:", error);
+    throw error;
   }
 };
 
-export default webpush;
+export default admin;
 

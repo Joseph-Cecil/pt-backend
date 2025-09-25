@@ -168,16 +168,17 @@ const sendNewOrderNotifications = async (order: any, restaurant: any) => {
   try {
     const restaurantPopulated = await Restaurant.findById(restaurant._id).populate("user");
     const shopUser = (restaurantPopulated as any)?.user;
-    if (shopUser?.pushSubscription) {
-      notifications.push(
-        sendPush(shopUser.pushSubscription, {
+    if (shopUser && typeof shopUser.fcmToken === 'string' && shopUser.fcmToken.length > 0) {
+      const shopFcmToken: string = shopUser.fcmToken as string;
+      notifications.push((async () => {
+        await sendPush(shopFcmToken, {
           title: "New Order Received! 🎉",
           body: `Order #${order._id.toString().slice(-6)} - ${order.cartItems.length} items - $${order.totalAmount}`,
           orderId: order._id.toString(),
           type: 'new_order',
           data: { restaurantName: restaurant.restaurantName }
-        })
-      );
+        });
+      })());
     }
   } catch (e) {
     console.error("Failed to notify shop owner", e);
@@ -187,16 +188,17 @@ const sendNewOrderNotifications = async (order: any, restaurant: any) => {
   if (order.deliveryPersonnel) {
     try {
       const deliveryUser = await User.findById(order.deliveryPersonnel);
-      if (deliveryUser?.pushSubscription) {
-        notifications.push(
-          sendPush(deliveryUser.pushSubscription, {
+      if (deliveryUser && typeof deliveryUser.fcmToken === 'string' && deliveryUser.fcmToken.length > 0) {
+        const deliveryFcmToken: string = deliveryUser.fcmToken as string;
+        notifications.push((async () => {
+          await sendPush(deliveryFcmToken, {
             title: "New Delivery Assignment! 🚚",
             body: `Order #${order._id.toString().slice(-6)} from ${restaurant.restaurantName}`,
             orderId: order._id.toString(),
             type: 'new_order',
             data: { restaurantName: restaurant.restaurantName, area: order.deliveryDetails.areaName }
-          })
-        );
+          });
+        })());
       }
     } catch (e) {
       console.error("Failed to notify delivery personnel", e);
@@ -207,15 +209,15 @@ const sendNewOrderNotifications = async (order: any, restaurant: any) => {
   try {
     const superadmins = await User.find({ role: "superadmin" });
     if (superadmins.length > 0) {
-      notifications.push(
-        sendPushToUsers(superadmins, {
+      notifications.push((async () => {
+        await sendPushToUsers(superadmins, {
           title: "New Order Placed! 📊",
           body: `Order #${order._id.toString().slice(-6)} from ${restaurant.restaurantName}`,
           orderId: order._id.toString(),
           type: 'new_order',
           data: { restaurantName: restaurant.restaurantName, totalAmount: order.totalAmount }
-        })
-      );
+        });
+      })());
     }
   } catch (e) {
     console.error("Failed to notify superadmins", e);
@@ -309,7 +311,8 @@ const sendStatusUpdateNotifications = async (order: any, oldStatus: string, upda
   // Notify the customer (order user)
   try {
     const customer = await User.findById(order.user);
-    if (customer?.pushSubscription) {
+    if (customer && typeof customer.fcmToken === 'string' && customer.fcmToken.length > 0) {
+      const customerFcmToken: string = customer.fcmToken as string;
       const statusMessages: Record<string, string> = {
         "preparing": "Your order is being prepared! 👨‍🍳",
         "readyForPickup": "Your order is ready for pickup! 🎉",
@@ -320,8 +323,8 @@ const sendStatusUpdateNotifications = async (order: any, oldStatus: string, upda
 
       const message = statusMessages[order.status] || `Your order status has been updated to: ${order.status}`;
       
-      notifications.push(
-        sendPush(customer.pushSubscription, {
+      notifications.push((async () => {
+        await sendPush(customerFcmToken, {
           title: "Order Status Update 📱",
           body: message,
           orderId: order._id.toString(),
@@ -331,8 +334,8 @@ const sendStatusUpdateNotifications = async (order: any, oldStatus: string, upda
             newStatus: order.status,
             restaurantName: (order.restaurant as any)?.restaurantName 
           }
-        })
-      );
+        });
+      })());
     }
   } catch (e) {
     console.error("Failed to notify customer", e);
@@ -343,8 +346,8 @@ const sendStatusUpdateNotifications = async (order: any, oldStatus: string, upda
     try {
       const superadmins = await User.find({ role: "superadmin" });
       if (superadmins.length > 0) {
-        notifications.push(
-          sendPushToUsers(superadmins, {
+        notifications.push((async () => {
+          await sendPushToUsers(superadmins, {
             title: "Order Payment Received! 💰",
             body: `Order #${order._id.toString().slice(-6)} has been paid - $${order.paidAmount || order.totalAmount}`,
             orderId: order._id.toString(),
@@ -353,8 +356,8 @@ const sendStatusUpdateNotifications = async (order: any, oldStatus: string, upda
               amount: order.paidAmount || order.totalAmount,
               restaurantName: (order.restaurant as any)?.restaurantName 
             }
-          })
-        );
+          });
+        })());
       }
     } catch (e) {
       console.error("Failed to notify superadmins of payment", e);
@@ -366,15 +369,16 @@ const sendStatusUpdateNotifications = async (order: any, oldStatus: string, upda
     try {
       const restaurant = await Restaurant.findById(order.restaurant).populate("user");
       const shopUser = (restaurant as any)?.user;
-      if (shopUser?.pushSubscription) {
+      if (shopUser && typeof shopUser.fcmToken === 'string' && shopUser.fcmToken.length > 0) {
+        const shopFcmToken: string = shopUser.fcmToken as string;
         const shopMessages: Record<string, string> = {
           "outForDelivery": "Order is out for delivery! 🚚",
           "delivered": "Order has been delivered! 📦",
           "paid": "Order payment received! 💰"
         };
 
-        notifications.push(
-          sendPush(shopUser.pushSubscription, {
+        notifications.push((async () => {
+          await sendPush(shopFcmToken, {
             title: "Order Status Update 📊",
             body: shopMessages[order.status] || `Order #${order._id.toString().slice(-6)} status: ${order.status}`,
             orderId: order._id.toString(),
@@ -384,8 +388,8 @@ const sendStatusUpdateNotifications = async (order: any, oldStatus: string, upda
               newStatus: order.status,
               orderId: order._id.toString()
             }
-          })
-        );
+          });
+        })());
       }
     } catch (e) {
       console.error("Failed to notify shop owner", e);

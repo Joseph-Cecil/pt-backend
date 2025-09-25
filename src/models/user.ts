@@ -39,6 +39,11 @@ const userSchema = new mongoose.Schema({
         ref: "User",
         required: false
     },
+    fcmToken: {
+        type: String,
+        required: false
+    },
+    // Keep pushSubscription for backward compatibility during migration
     pushSubscription: {
         endpoint: { type: String },
         keys: {

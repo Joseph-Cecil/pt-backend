@@ -90,10 +90,25 @@ export const sendTestNotification = async (req: Request, res: Response) => {
   }
 };
 
+export const getVapidKey = async (req: Request, res: Response) => {
+  try {
+    const publicKey = process.env.VAPID_PUBLIC_KEY;
+    if (!publicKey) {
+      return res.status(500).json({ message: "VAPID keys not configured" });
+    }
+    
+    return res.json({ publicKey });
+  } catch (err) {
+    console.error("Error getting VAPID key:", err);
+    return res.status(500).json({ message: "Failed to get VAPID key" });
+  }
+};
+
 export default { 
   saveSubscription, 
   removeSubscription, 
   getSubscriptionStatus,
-  sendTestNotification
+  sendTestNotification,
+  getVapidKey
 };
 

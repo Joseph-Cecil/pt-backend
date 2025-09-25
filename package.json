@@ -7,7 +7,8 @@
     "dev": "nodemon",
     "build": "npm install && npx tsc",
     "start": "node dist/index.js",
-    "seed": "npx ts-node src/scripts/seedData.ts"
+    "seed": "npx ts-node src/scripts/seedData.ts",
+    "generate-vapid": "npx ts-node src/scripts/generateVapidKeys.ts"
   },
   "author": "Joseph Cecil Odoi",
   "license": "ISC",

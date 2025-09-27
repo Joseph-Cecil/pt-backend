@@ -108,6 +108,15 @@ export const getFirebaseConfig = async (req: Request, res: Response) => {
       vapidKey: process.env.REACT_APP_FIREBASE_VAPID_KEY
     };
     
+    // Validate that all required config values are present
+    const missingFields = Object.entries(config)
+      .filter(([key, value]) => !value)
+      .map(([key]) => key);
+    
+    if (missingFields.length > 0) {
+      console.warn(`Missing Firebase config fields: ${missingFields.join(', ')}`);
+    }
+    
     return res.json(config);
   } catch (err) {
     console.error("Error getting Firebase config:", err);

@@ -90,8 +90,22 @@ export const sendTestNotification = async (req: Request, res: Response) => {
     });
 
     return res.json({ ok: true, message: "Test FCM notification sent" });
-  } catch (err) {
-    console.error("Error sending test notification:", err);
+  } catch (err: any) {
+    // If token is invalid/expired, remove it and instruct client to resubscribe
+    if (err?.message === 'TOKEN_INVALID') {
+      try {
+        const user = await User.findById((req as any).userId);
+        if (user) {
+          user.set("fcmToken", undefined);
+          await user.save();
+        }
+      } catch (cleanupError) {
+        console.warn("Failed cleaning up invalid FCM token:", cleanupError);
+      }
+      return res.status(410).json({ message: "FCM token invalid. Please re-enable notifications." });
+    }
+
+    console.error("Error sending test notification:", err?.code || err?.message || err);
     return res.status(500).json({ message: "Failed to send test notification" });
   }
 };

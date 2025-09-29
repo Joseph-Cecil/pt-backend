@@ -3,15 +3,31 @@ import admin from 'firebase-admin';
 // Initialize Firebase Admin SDK directly here
 if (!admin.apps.length) {
   try {
-    // Prefer service account JSON from env (as base64 or JSON string)
+    // Option 1: Full service account JSON
     const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+
+    // Option 2: Individual credentials (Render-style): project id, client email, private key
+    const projectId = process.env.FIREBASE_PROJECT_ID;
+    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+    let privateKey = process.env.FIREBASE_PRIVATE_KEY;
+
     if (serviceAccountJson) {
       const parsed = JSON.parse(serviceAccountJson);
       admin.initializeApp({
         credential: admin.credential.cert(parsed as admin.ServiceAccount),
       });
+    } else if (projectId && clientEmail && privateKey) {
+      // Handle escaped newlines in env vars
+      privateKey = privateKey.replace(/\\n/g, "\n");
+      admin.initializeApp({
+        credential: admin.credential.cert({
+          projectId,
+          clientEmail,
+          privateKey,
+        } as admin.ServiceAccount),
+      });
     } else {
-      // Fallback to application default credentials
+      // Fallback to ADC if available
       admin.initializeApp();
     }
   } catch (e) {

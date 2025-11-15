@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import User from "../models/user";
-import { sendPush } from "../utils/push";
+import { messaging } from "../utils/firebaseAdmin";
+
 
 // Save FCM token
 export const saveFCMToken = async (req: Request, res: Response) => {

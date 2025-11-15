@@ -34,13 +34,14 @@ const userSchema = new mongoose.Schema({
         default: "customer",
         index: true
     },
-    pushSubscription: {
-        endpoint: { type: String },
-        keys: {
-            p256dh: { type: String },
-            auth: { type: String }
-        }
-    }
+    fcmToken: {
+        type: String,
+        default: null
+      },
+      notificationsEnabled: {
+        type: Boolean,
+        default: false
+      },
 });
 
 const User = mongoose.model("User", userSchema);

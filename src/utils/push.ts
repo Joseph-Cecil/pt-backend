@@ -1,12 +1,5 @@
-import webpush from "web-push";
-
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY as string;
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY as string;
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:admin@example.com";
-
-if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
-  webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
-}
+import { MulticastMessage } from 'firebase-admin/messaging';
+import { messaging } from './firebaseadmin';
 
 export interface PushNotificationPayload {
   title: string;
@@ -16,57 +9,181 @@ export interface PushNotificationPayload {
   data?: Record<string, any>;
 }
 
-export const sendPush = async (subscription: any, payload: PushNotificationPayload) => {
-  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
-    console.warn("VAPID keys not configured, skipping push notification");
+// Send notification to single FCM token
+export const sendPush = async (
+  fcmTokenOrSubscription: string | any, 
+  payload: PushNotificationPayload
+): Promise<void> => {
+  // Handle both FCM tokens (new) and push subscriptions (old/legacy)
+  let fcmToken: string | null = null;
+  
+  if (typeof fcmTokenOrSubscription === 'string') {
+    fcmToken = fcmTokenOrSubscription;
+  } else if (fcmTokenOrSubscription?.endpoint) {
+    // Legacy push subscription - skip (we're using FCM now)
+    console.warn("⚠️ Legacy push subscription detected, skipping. User needs to re-subscribe.");
+    return;
+  } else {
+    console.warn("⚠️ Invalid token/subscription format:", typeof fcmTokenOrSubscription);
     return;
   }
-  
-  if (!subscription || !subscription.endpoint) {
-    console.warn("Invalid subscription object, skipping push notification");
+
+  if (!fcmToken) {
+    console.warn("⚠️ No FCM token provided");
     return;
   }
 
   try {
-    const notificationPayload = {
-      ...payload,
-      icon: '/logo.jpg',
-      badge: '/logo.jpg',
-      timestamp: Date.now(),
-      requireInteraction: payload.type === 'new_order',
-      actions: payload.type === 'new_order' ? [
-        {
-          action: 'view',
-          title: 'View Order'
+    const message = {
+      notification: {
+        title: payload.title,
+        body: payload.body,
+      },
+      data: {
+        type: payload.type,
+        orderId: payload.orderId || '',
+        timestamp: Date.now().toString(),
+        ...payload.data
+      },
+      token: fcmToken,
+      android: {
+        priority: 'high' as const,
+        notification: {
+          sound: 'default',
+          channelId: 'orders',
+          priority: 'high' as const
         }
-      ] : undefined
+      },
+      apns: {
+        payload: {
+          aps: {
+            sound: 'default',
+            badge: 1
+          }
+        }
+      },
+      webpush: {
+        notification: {
+          icon: '/logo.jpg',
+          badge: '/logo.jpg',
+          requireInteraction: payload.type === 'new_order',
+          tag: payload.orderId || payload.type,
+          data: {
+            url: payload.orderId ? `/orders/${payload.orderId}` : '/orders'
+          }
+        },
+        fcmOptions: {
+          link: payload.orderId ? `/orders/${payload.orderId}` : '/orders'
+        }
+      }
     };
 
-    await webpush.sendNotification(subscription, JSON.stringify(notificationPayload));
-    console.log(`Push notification sent successfully: ${payload.title}`);
-  } catch (err: any) {
-    console.error("Failed to send push notification:", err);
+    // ✅ Send and log the response
+    const response = await messaging.send(message);
     
-    // If subscription is invalid, we should remove it
-    if (err.statusCode === 410) {
-      console.log("Subscription expired, should be removed from database");
-      throw new Error("SUBSCRIPTION_EXPIRED");
+    // ✅ This confirms Firebase accepted the message
+    console.log(`✅ FCM message sent successfully!`);
+    console.log(`   📧 Title: ${payload.title}`);
+    console.log(`   🎯 Token: ${fcmToken.substring(0, 20)}...`);
+    console.log(`   🆔 Message ID: ${response}`);
+    console.log(`   📱 Type: ${payload.type}`);
+    
+  } catch (error: any) {
+    console.error("❌ Failed to send FCM notification:");
+    console.error(`   📧 Title: ${payload.title}`);
+    console.error(`   🎯 Token: ${fcmToken.substring(0, 20)}...`);
+    console.error(`   ⚠️ Error Code: ${error.code}`);
+    console.error(`   ⚠️ Error Message: ${error.message}`);
+    
+    // Handle invalid tokens
+    if (error.code === 'messaging/invalid-registration-token' || 
+        error.code === 'messaging/registration-token-not-registered') {
+      console.log("🗑️ Invalid FCM token - user should re-subscribe");
+      // TODO: Remove invalid token from user document
     }
   }
 };
 
-// Helper function to send notifications to multiple users
-export const sendPushToUsers = async (users: any[], payload: PushNotificationPayload) => {
-  const promises = users
-    .filter(user => user.pushSubscription)
-    .map(user => sendPush(user.pushSubscription, payload));
-  
+// Send notification to multiple FCM tokens
+export const sendPushToUsers = async (
+  users: any[], 
+  payload: PushNotificationPayload
+): Promise<void> => {
+  const fcmTokens = users
+    .map(user => user.fcmToken)
+    .filter(token => token && typeof token === 'string');
+
+  if (fcmTokens.length === 0) {
+    console.warn("⚠️ No FCM tokens found in users array");
+    console.warn(`   📊 Total users: ${users.length}`);
+    console.warn(`   📊 Users with fcmToken: 0`);
+    return;
+  }
+
+  console.log(`📤 Sending to ${fcmTokens.length} users...`);
+
   try {
-    await Promise.allSettled(promises);
-  } catch (error) {
-    console.error("Error sending bulk push notifications:", error);
+    const message: MulticastMessage = {
+      notification: {
+        title: payload.title,
+        body: payload.body,
+      },
+      data: {
+        type: payload.type,
+        orderId: payload.orderId || '',
+        timestamp: Date.now().toString(),
+        ...payload.data
+      },
+      tokens: fcmTokens,
+      android: {
+        priority: 'high' as const,
+        notification: {
+          sound: 'default',
+          channelId: 'orders'
+        }
+      },
+      webpush: {
+        notification: {
+          icon: '/logo.jpg',
+          badge: '/logo.jpg',
+          requireInteraction: payload.type === 'new_order'
+        }
+      }
+    };
+
+    const response = await messaging.sendEachForMulticast(message);
+    
+    // ✅ Detailed success/failure report
+    console.log(`\n📊 Bulk Notification Results:`);
+    console.log(`   ✅ Success: ${response.successCount}/${fcmTokens.length}`);
+    console.log(`   ❌ Failed: ${response.failureCount}/${fcmTokens.length}`);
+    
+    if (response.failureCount > 0) {
+      console.log(`\n   ⚠️ Failures:`);
+      response.responses.forEach((resp, idx) => {
+        if (!resp.success) {
+          console.log(`      • User ${idx + 1}: ${resp.error?.code || 'Unknown error'}`);
+          console.log(`        Token: ${fcmTokens[idx].substring(0, 20)}...`);
+        }
+      });
+    }
+    
+    // Log successful message IDs
+    if (response.successCount > 0) {
+      console.log(`\n   ✅ Successfully sent to ${response.successCount} device(s)`);
+      const successfulIds = response.responses
+        .filter(r => r.success)
+        .map(r => r.messageId)
+        .slice(0, 3); // Show first 3
+      console.log(`   🆔 Sample Message IDs:`, successfulIds);
+    }
+    
+  } catch (error: any) {
+    console.error("❌ Failed to send multicast FCM notification:", error.message);
   }
 };
 
-export default webpush;
-
+export default {
+  sendPush,
+  sendPushToUsers
+};

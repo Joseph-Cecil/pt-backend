@@ -194,58 +194,58 @@ const updateOrderStatus = async (req: Request, res: Response) => {
 const sendStatusUpdateNotifications = async (order: any, oldStatus: string, updatedByRole: string) => {
   const notifications: Promise<void>[] = [];
 
-  // Notify the customer (order user)
-  try {
-    const customer = await User.findById(order.user);
-    if (customer?.pushSubscription) {
-      const statusMessages: Record<string, string> = {
-        "received": "Your order has been received! 📋",
-        "preparing": "Your order is being prepared! 👨‍🍳",
-        "readyForPickup": "Your order is ready for pickup! 🎉"
-      };
+  // // Notify the customer (order user)
+  // try {
+  //   const customer = await User.findById(order.user);
+  //   if (customer?.pushSubscription) {
+  //     const statusMessages: Record<string, string> = {
+  //       "received": "Your order has been received! 📋",
+  //       "preparing": "Your order is being prepared! 👨‍🍳",
+  //       "readyForPickup": "Your order is ready for pickup! 🎉"
+  //     };
 
-      const message = statusMessages[order.status] || `Your order status has been updated to: ${order.status}`;
+  //     const message = statusMessages[order.status] || `Your order status has been updated to: ${order.status}`;
       
-      notifications.push(
-        sendPush(customer.pushSubscription, {
-          title: "Order Status Update 📱",
-          body: message,
-          orderId: order._id.toString(),
-          type: 'status_update',
-          data: { 
-            oldStatus, 
-            newStatus: order.status,
-            restaurantName: (order.restaurant as any)?.restaurantName 
-          }
-        })
-      );
-    }
-  } catch (e) {
-    console.error("Failed to notify customer", e);
-  }
+  //     notifications.push(
+  //       sendPush(customer.pushSubscription, {
+  //         title: "Order Status Update 📱",
+  //         body: message,
+  //         orderId: order._id.toString(),
+  //         type: 'status_update',
+  //         data: { 
+  //           oldStatus, 
+  //           newStatus: order.status,
+  //           restaurantName: (order.restaurant as any)?.restaurantName 
+  //         }
+  //       })
+  //     );
+  //   }
+  // } catch (e) {
+  //   console.error("Failed to notify customer", e);
+  // }
 
-  // Notify delivery personnel if assigned and order is ready for pickup
-  if (order.status === "readyForPickup" && order.deliveryPersonnel) {
-    try {
-      const deliveryUser = await User.findById(order.deliveryPersonnel);
-      if (deliveryUser?.pushSubscription) {
-        notifications.push(
-          sendPush(deliveryUser.pushSubscription, {
-            title: "Order Ready for Pickup! 🚚",
-            body: `Order #${order._id.toString().slice(-6)} is ready for pickup from ${(order.restaurant as any)?.restaurantName}`,
-            orderId: order._id.toString(),
-            type: 'order_ready',
-            data: { 
-              restaurantName: (order.restaurant as any)?.restaurantName,
-              orderId: order._id.toString()
-            }
-          })
-        );
-      }
-    } catch (e) {
-      console.error("Failed to notify delivery personnel", e);
-    }
-  }
+  // // Notify delivery personnel if assigned and order is ready for pickup
+  // if (order.status === "readyForPickup" && order.deliveryPersonnel) {
+  //   try {
+  //     const deliveryUser = await User.findById(order.deliveryPersonnel);
+  //     if (deliveryUser?.pushSubscription) {
+  //       notifications.push(
+  //         sendPush(deliveryUser.pushSubscription, {
+  //           title: "Order Ready for Pickup! 🚚",
+  //           body: `Order #${order._id.toString().slice(-6)} is ready for pickup from ${(order.restaurant as any)?.restaurantName}`,
+  //           orderId: order._id.toString(),
+  //           type: 'order_ready',
+  //           data: { 
+  //             restaurantName: (order.restaurant as any)?.restaurantName,
+  //             orderId: order._id.toString()
+  //           }
+  //         })
+  //       );
+  //     }
+  //   } catch (e) {
+  //     console.error("Failed to notify delivery personnel", e);
+  //   }
+  // }
 
   // Wait for all notifications to complete
   await Promise.allSettled(notifications);

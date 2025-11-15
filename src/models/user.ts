@@ -34,25 +34,14 @@ const userSchema = new mongoose.Schema({
         default: "customer",
         index: true
     },
-    handlerId: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "User",
-        required: false
-    },
     fcmToken: {
         type: String,
-        required: false
-    },
-    // Keep pushSubscription for backward compatibility during migration
-    pushSubscription: {
-        endpoint: { type: String },
-        keys: {
-            p256dh: { type: String },
-            auth: { type: String }
-        }
-    }
-}, {
-    timestamps: true
+        default: null
+      },
+      notificationsEnabled: {
+        type: Boolean,
+        default: false
+      },
 });
 
 const User = mongoose.model("User", userSchema);

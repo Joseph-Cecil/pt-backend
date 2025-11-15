@@ -1,17 +1,28 @@
-import express from "express";
-import PushController from "../controllers/PushController";
-import { authenticate } from "../middleware/auth";
+import express from 'express';
+import { 
+  saveFCMToken, 
+  removeFCMToken, 
+  getFCMStatus, 
+  sendTestNotification,
+  getFirebaseConfig
+} from '../controllers/PushController';
+import { authenticate } from '../middleware/auth'; // Your auth middleware
 
 const router = express.Router();
 
-// FCM endpoints
-router.get("/firebase-config", PushController.getFirebaseConfig);
-router.post("/fcm-token", authenticate, PushController.saveFCMToken);
-router.delete("/fcm-token", authenticate, PushController.removeFCMToken);
-router.get("/fcm-status", authenticate, PushController.getFCMTokenStatus);
+// Firebase config (VAPID key)
+router.get('/firebase-config', getFirebaseConfig);
 
-// Test notification (works with both FCM and legacy)
-router.post("/test", authenticate, PushController.sendTestNotification);
+// All routes require authentication
+router.use(authenticate);
+
+// FCM token management
+router.post('/fcm-token', saveFCMToken);
+router.delete('/fcm-token', removeFCMToken);
+router.get('/fcm-status', getFCMStatus);
+
+// Test notification
+router.post('/test', sendTestNotification);
+
 
 export default router;
-

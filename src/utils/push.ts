@@ -1,42 +1,5 @@
-import admin from 'firebase-admin';
-
-// Initialize Firebase Admin SDK directly here
-if (!admin.apps.length) {
-  try {
-    // Option 1: Full service account JSON
-    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-
-    // Option 2: Individual credentials (Render-style): project id, client email, private key
-    const projectId = process.env.FIREBASE_PROJECT_ID;
-    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-    let privateKey = process.env.FIREBASE_PRIVATE_KEY;
-
-    if (serviceAccountJson) {
-      const parsed = JSON.parse(serviceAccountJson);
-      admin.initializeApp({
-        credential: admin.credential.cert(parsed as admin.ServiceAccount),
-      });
-    } else if (projectId && clientEmail && privateKey) {
-      // Handle escaped newlines in env vars
-      privateKey = privateKey.replace(/\\n/g, "\n");
-      admin.initializeApp({
-        credential: admin.credential.cert({
-          projectId,
-          clientEmail,
-          privateKey,
-        } as admin.ServiceAccount),
-      });
-    } else {
-      // Fallback to ADC if available
-      admin.initializeApp();
-    }
-  } catch (e) {
-    // Last resort fallback
-    if (!admin.apps.length) {
-      admin.initializeApp();
-    }
-  }
-}
+import { MulticastMessage } from 'firebase-admin/messaging';
+import { messaging } from './firebaseadmin';
 
 export interface PushNotificationPayload {
   title: string;
@@ -46,25 +9,32 @@ export interface PushNotificationPayload {
   data?: Record<string, any>;
 }
 
-export interface FCMTokenPayload {
-  token: string;
-  title: string;
-  body: string;
-  orderId?: string;
-  type: 'new_order' | 'status_update' | 'order_paid' | 'order_ready';
-  data?: Record<string, any>;
-}
+// Send notification to single FCM token
+export const sendPush = async (
+  fcmTokenOrSubscription: string | any, 
+  payload: PushNotificationPayload
+): Promise<void> => {
+  // Handle both FCM tokens (new) and push subscriptions (old/legacy)
+  let fcmToken: string | null = null;
+  
+  if (typeof fcmTokenOrSubscription === 'string') {
+    fcmToken = fcmTokenOrSubscription;
+  } else if (fcmTokenOrSubscription?.endpoint) {
+    // Legacy push subscription - skip (we're using FCM now)
+    console.warn("⚠️ Legacy push subscription detected, skipping. User needs to re-subscribe.");
+    return;
+  } else {
+    console.warn("⚠️ Invalid token/subscription format:", typeof fcmTokenOrSubscription);
+    return;
+  }
 
-// Send FCM notification to a single token
-export const sendFCMNotification = async (fcmToken: string, payload: PushNotificationPayload) => {
   if (!fcmToken) {
-    console.warn("FCM token not provided, skipping push notification");
+    console.warn("⚠️ No FCM token provided");
     return;
   }
 
   try {
-    const message: admin.messaging.Message = {
-      token: fcmToken,
+    const message = {
       notification: {
         title: payload.title,
         body: payload.body,
@@ -72,77 +42,90 @@ export const sendFCMNotification = async (fcmToken: string, payload: PushNotific
       data: {
         type: payload.type,
         orderId: payload.orderId || '',
-        ...payload.data,
         timestamp: Date.now().toString(),
+        ...payload.data
       },
+      token: fcmToken,
       android: {
+        priority: 'high' as const,
         notification: {
-          icon: 'ic_notification',
-          color: '#FF6B35',
-          priority: 'high' as const,
-          channelId: 'ago_deliver_notifications',
-          clickAction: 'FLUTTER_NOTIFICATION_CLICK',
-        },
+          sound: 'default',
+          channelId: 'orders',
+          priority: 'high' as const
+        }
+      },
+      apns: {
+        payload: {
+          aps: {
+            sound: 'default',
+            badge: 1
+          }
+        }
       },
       webpush: {
         notification: {
           icon: '/logo.jpg',
           badge: '/logo.jpg',
           requireInteraction: payload.type === 'new_order',
-          actions: payload.type === 'new_order' ? [
-            {
-              action: 'view',
-              title: 'View Order',
-              icon: '/logo.jpg'
-            },
-            {
-              action: 'dismiss',
-              title: 'Dismiss'
-            }
-          ] : undefined,
+          tag: payload.orderId || payload.type,
+          data: {
+            url: payload.orderId ? `/orders/${payload.orderId}` : '/orders'
+          }
         },
         fcmOptions: {
-          link: payload.orderId ? `/orders/${payload.orderId}` : '/',
-        },
-      },
+          link: payload.orderId ? `/orders/${payload.orderId}` : '/orders'
+        }
+      }
     };
 
-    const response = await admin.messaging().send(message);
-    console.log(`✅ FCM notification sent successfully: ${payload.title} (${response})`);
-    return response;
-  } catch (err: any) {
-    console.error("❌ Failed to send FCM notification:", err);
+    // ✅ Send and log the response
+    const response = await messaging.send(message);
+    
+    // ✅ This confirms Firebase accepted the message
+    console.log(`✅ FCM message sent successfully!`);
+    console.log(`   📧 Title: ${payload.title}`);
+    console.log(`   🎯 Token: ${fcmToken.substring(0, 20)}...`);
+    console.log(`   🆔 Message ID: ${response}`);
+    console.log(`   📱 Type: ${payload.type}`);
+    
+  } catch (error: any) {
+    console.error("❌ Failed to send FCM notification:");
+    console.error(`   📧 Title: ${payload.title}`);
+    console.error(`   🎯 Token: ${fcmToken.substring(0, 20)}...`);
+    console.error(`   ⚠️ Error Code: ${error.code}`);
+    console.error(`   ⚠️ Error Message: ${error.message}`);
     
     // Handle invalid tokens
-    if (err.code === 'messaging/invalid-registration-token' || 
-        err.code === 'messaging/registration-token-not-registered') {
-      console.log("FCM token is invalid or not registered, should be removed from database");
-      throw new Error("TOKEN_INVALID");
+    if (error.code === 'messaging/invalid-registration-token' || 
+        error.code === 'messaging/registration-token-not-registered') {
+      console.log("🗑️ Invalid FCM token - user should re-subscribe");
+      // TODO: Remove invalid token from user document
     }
     
     throw err;
   }
 };
 
-// Legacy function for backward compatibility (now uses FCM)
-export const sendPush = async (fcmToken: string, payload: PushNotificationPayload) => {
-  return sendFCMNotification(fcmToken, payload);
-};
-
-// Helper function to send notifications to multiple users
-export const sendPushToUsers = async (users: any[], payload: PushNotificationPayload) => {
+// Send notification to multiple FCM tokens
+export const sendPushToUsers = async (
+  users: any[], 
+  payload: PushNotificationPayload
+): Promise<void> => {
   const fcmTokens = users
-    .filter(user => user.fcmToken)
-    .map(user => user.fcmToken);
-  
+    .map(user => user.fcmToken)
+    .filter(token => token && typeof token === 'string');
+
   if (fcmTokens.length === 0) {
-    console.log("No FCM tokens found for bulk notification");
+    console.warn("⚠️ No FCM tokens found in users array");
+    console.warn(`   📊 Total users: ${users.length}`);
+    console.warn(`   📊 Users with fcmToken: 0`);
     return;
   }
 
+  console.log(`📤 Sending to ${fcmTokens.length} users...`);
+
   try {
-    const message: admin.messaging.MulticastMessage = {
-      tokens: fcmTokens,
+    const message: MulticastMessage = {
       notification: {
         title: payload.title,
         body: payload.body,
@@ -150,64 +133,59 @@ export const sendPushToUsers = async (users: any[], payload: PushNotificationPay
       data: {
         type: payload.type,
         orderId: payload.orderId || '',
-        ...payload.data,
         timestamp: Date.now().toString(),
+        ...payload.data
       },
+      tokens: fcmTokens,
       android: {
+        priority: 'high' as const,
         notification: {
-          icon: 'ic_notification',
-          color: '#FF6B35',
-          priority: 'high' as const,
-          channelId: 'ago_deliver_notifications',
-          clickAction: 'FLUTTER_NOTIFICATION_CLICK',
-        },
+          sound: 'default',
+          channelId: 'orders'
+        }
       },
       webpush: {
         notification: {
           icon: '/logo.jpg',
           badge: '/logo.jpg',
-          requireInteraction: payload.type === 'new_order',
-          actions: payload.type === 'new_order' ? [
-            {
-              action: 'view',
-              title: 'View Order',
-              icon: '/logo.jpg'
-            },
-            {
-              action: 'dismiss',
-              title: 'Dismiss'
-            }
-          ] : undefined,
-        },
-        fcmOptions: {
-          link: payload.orderId ? `/orders/${payload.orderId}` : '/',
-        },
-      },
+          requireInteraction: payload.type === 'new_order'
+        }
+      }
     };
 
-    const response = await admin.messaging().sendEachForMulticast(message);
-    console.log(`✅ FCM multicast notification sent: ${response.successCount} successful, ${response.failureCount} failed`);
-
+    const response = await messaging.sendEachForMulticast(message);
+    
+    // ✅ Detailed success/failure report
+    console.log(`\n📊 Bulk Notification Results:`);
+    console.log(`   ✅ Success: ${response.successCount}/${fcmTokens.length}`);
+    console.log(`   ❌ Failed: ${response.failureCount}/${fcmTokens.length}`);
+    
     if (response.failureCount > 0) {
-      response.responses.forEach((resp: admin.messaging.SendResponse, idx: number) => {
-        if (!resp.success && resp.error) {
-          console.error(`Failed to send to token ${fcmTokens[idx]}:`, resp.error);
-          if (
-            (resp.error as any).code === 'messaging/invalid-registration-token' ||
-            (resp.error as any).code === 'messaging/registration-token-not-registered'
-          ) {
-            console.log(`Token ${fcmTokens[idx]} is invalid and should be removed`);
-          }
+      console.log(`\n   ⚠️ Failures:`);
+      response.responses.forEach((resp, idx) => {
+        if (!resp.success) {
+          console.log(`      • User ${idx + 1}: ${resp.error?.code || 'Unknown error'}`);
+          console.log(`        Token: ${fcmTokens[idx].substring(0, 20)}...`);
         }
       });
     }
-
-    return response;
-  } catch (error) {
-    console.error("Error sending bulk FCM notifications:", error);
-    throw error;
+    
+    // Log successful message IDs
+    if (response.successCount > 0) {
+      console.log(`\n   ✅ Successfully sent to ${response.successCount} device(s)`);
+      const successfulIds = response.responses
+        .filter(r => r.success)
+        .map(r => r.messageId)
+        .slice(0, 3); // Show first 3
+      console.log(`   🆔 Sample Message IDs:`, successfulIds);
+    }
+    
+  } catch (error: any) {
+    console.error("❌ Failed to send multicast FCM notification:", error.message);
   }
 };
 
-export default admin;
-
+export default {
+  sendPush,
+  sendPushToUsers
+};

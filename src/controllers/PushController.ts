@@ -1,151 +1,154 @@
 import { Request, Response } from "express";
 import User from "../models/user";
-import { sendFCMNotification } from "../utils/push";
+import { messaging } from "../utils/firebaseadmin";
 
+
+// Save FCM token
 export const saveFCMToken = async (req: Request, res: Response) => {
   try {
     const { fcmToken } = req.body;
     
-    // Validate FCM token
     if (!fcmToken || typeof fcmToken !== 'string') {
       return res.status(400).json({ message: "Invalid FCM token" });
     }
 
     const user = await User.findById((req as any).userId);
-    if (!user) return res.sendStatus(404);
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
     
-    // Update user's FCM token
     user.set("fcmToken", fcmToken);
+    user.set("notificationsEnabled", true);
     await user.save();
     
-    console.log(`FCM token saved for user: ${user.email}`);
+    console.log(`✅ FCM token saved for user: ${user.email}`);
     return res.status(201).json({ 
-      ok: true, 
+      success: true,
       message: "FCM token saved successfully" 
     });
   } catch (err) {
-    console.error("Error saving FCM token:", err);
+    console.error("❌ Error saving FCM token:", err);
     return res.status(500).json({ message: "Failed to save FCM token" });
   }
 };
 
-// Legacy web-push subscription endpoints removed in favor of FCM-only
-
+// Remove FCM token
 export const removeFCMToken = async (req: Request, res: Response) => {
   try {
     const user = await User.findById((req as any).userId);
-    if (!user) return res.sendStatus(404);
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
     
-    // Remove FCM token
-    user.set("fcmToken", undefined);
+    user.set("fcmToken", null);
+    user.set("notificationsEnabled", false);
     await user.save();
     
-    console.log(`FCM token removed for user: ${user.email}`);
+    console.log(`✅ FCM token removed for user: ${user.email}`);
     return res.json({ 
-      ok: true, 
+      success: true,
       message: "FCM token removed successfully" 
     });
   } catch (err) {
-    console.error("Error removing FCM token:", err);
+    console.error("❌ Error removing FCM token:", err);
     return res.status(500).json({ message: "Failed to remove FCM token" });
   }
 };
 
-// Legacy web-push unsubscribe removed
-
-export const getFCMTokenStatus = async (req: Request, res: Response) => {
+// Get FCM status
+export const getFCMStatus = async (req: Request, res: Response) => {
   try {
     const user = await User.findById((req as any).userId);
-    if (!user) return res.sendStatus(404);
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
     
     const hasFCMToken = !!(user as any).fcmToken;
     
     return res.json({ 
       hasFCMToken,
-      fcmToken: hasFCMToken ? (user as any).fcmToken : null
+      hasPushSubscription: false,
+      fcmToken: hasFCMToken ? (user as any).fcmToken : null,
+      pushSubscription: null
     });
   } catch (err) {
-    console.error("Error getting FCM token status:", err);
-    return res.status(500).json({ message: "Failed to get FCM token status" });
+    console.error("❌ Error getting FCM status:", err);
+    return res.status(500).json({ message: "Failed to get FCM status" });
   }
 };
 
-// Legacy subscription status removed
-
+// Send test notification via FCM
 export const sendTestNotification = async (req: Request, res: Response) => {
   try {
     const user = await User.findById((req as any).userId);
-    if (!user) return res.sendStatus(404);
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
 
     const fcmToken = (user as any).fcmToken;
     if (!fcmToken) {
-      return res.status(400).json({ message: "User does not have an FCM token" });
+      return res.status(400).json({ 
+        message: "User does not have an FCM token" 
+      });
     }
 
-    await sendFCMNotification(fcmToken, {
-      title: "Test Notification",
-      body: "Your FCM notifications are working!",
-      type: "status_update",
-      data: { sentAt: Date.now() }
+    // Send FCM notification
+    const message = {
+      notification: {
+        title: "🔔 Test Notification",
+        body: "Your push notifications are working perfectly!",
+      },
+      data: {
+        type: "test",
+        sentAt: Date.now().toString()
+      },
+      token: fcmToken
+    };
+
+    const response = await messaging.send(message); // ✅ Now works!
+    console.log(`✅ Test notification sent successfully:`, response);
+
+    return res.json({ 
+      success: true,
+      message: "Test notification sent",
+      messageId: response
     });
-
-    return res.json({ ok: true, message: "Test FCM notification sent" });
   } catch (err: any) {
-    // If token is invalid/expired, remove it and instruct client to resubscribe
-    if (err?.message === 'TOKEN_INVALID') {
-      try {
-        const user = await User.findById((req as any).userId);
-        if (user) {
-          user.set("fcmToken", undefined);
-          await user.save();
-        }
-      } catch (cleanupError) {
-        console.warn("Failed cleaning up invalid FCM token:", cleanupError);
+    console.error("❌ Error sending test notification:", err);
+    
+    // Handle invalid token
+    if (err.code === 'messaging/invalid-registration-token' || 
+        err.code === 'messaging/registration-token-not-registered') {
+      const user = await User.findById((req as any).userId);
+      if (user) {
+        user.set("fcmToken", null);
+        await user.save();
       }
-      return res.status(410).json({ message: "FCM token invalid. Please re-enable notifications." });
+      return res.status(400).json({ 
+        message: "Invalid FCM token - please re-subscribe" 
+      });
     }
-
-    console.error("Error sending test notification:", err?.code || err?.message || err);
+    
     return res.status(500).json({ message: "Failed to send test notification" });
   }
 };
 
+// Get Firebase config (VAPID key for frontend)
 export const getFirebaseConfig = async (req: Request, res: Response) => {
   try {
-    const config = {
-      apiKey: process.env.REACT_APP_FIREBASE_API_KEY,
-      authDomain: process.env.REACT_APP_FIREBASE_AUTH_DOMAIN,
-      projectId: process.env.FIREBASE_PROJECT_ID,
-      storageBucket: process.env.REACT_APP_FIREBASE_STORAGE_BUCKET,
-      messagingSenderId: process.env.REACT_APP_FIREBASE_MESSAGING_SENDER_ID,
-      appId: process.env.REACT_APP_FIREBASE_APP_ID,
+    return res.json({
       vapidKey: process.env.REACT_APP_FIREBASE_VAPID_KEY
-    };
-    
-    // Validate that all required config values are present
-    const missingFields = Object.entries(config)
-      .filter(([key, value]) => !value)
-      .map(([key]) => key);
-    
-    if (missingFields.length > 0) {
-      console.warn(`Missing Firebase config fields: ${missingFields.join(', ')}`);
-    }
-    
-    return res.json(config);
+    });
   } catch (err) {
-    console.error("Error getting Firebase config:", err);
-    return res.status(500).json({ message: "Failed to get Firebase config" });
+    console.error("❌ Error getting Firebase config:", err);
+    return res.status(500).json({ message: "Failed to get config" });
   }
 };
 
-// Legacy VAPID endpoint removed
-
 export default { 
   saveFCMToken,
-  removeFCMToken,
-  getFCMTokenStatus,
+  removeFCMToken, 
+  getFCMStatus,
   sendTestNotification,
-  getFirebaseConfig,
-  
+  getFirebaseConfig
 };
-

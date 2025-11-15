@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import User from "../models/user";
+import { sendNewMomoRequestNotifications, sendStatusUpdateNotifications } from "../utils/orderNotifications";
 
 async function autoAssignDelivery(areaName?: string) {
   const query: any = { role: "delivery" };
@@ -9,7 +10,6 @@ async function autoAssignDelivery(areaName?: string) {
   }
   let delivery = await User.findOne(query);
   if (!delivery) {
-    // fallback random delivery
     const deliveries = await User.find({ role: "delivery" });
     if (deliveries.length > 0) {
       delivery = deliveries[Math.floor(Math.random() * deliveries.length)];
@@ -29,9 +29,7 @@ export const createRequest = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
-    // Simple fee model: 3% capped at 20
     const fee = Math.min(20, Math.max(1, Math.round(amount * 0.030 * 100) / 100));
-
     const deliveryPersonnel = await autoAssignDelivery(user.areaName || undefined);
 
     const mm = await MobileMoneyRequest.create({
@@ -49,6 +47,14 @@ export const createRequest = async (req: Request, res: Response) => {
       status: deliveryPersonnel ? "assigned" : "pending",
       deliveryPersonnel
     });
+
+    // ✅ Send notifications for new mobile money request
+    try {
+      await sendNewMomoRequestNotifications(mm);
+      console.log("✅ Mobile money request notifications sent successfully");
+    } catch (e) {
+      console.error("❌ Failed to send mobile money request notifications", e);
+    }
 
     return res.status(201).json(mm);
   } catch (e) {
@@ -91,13 +97,41 @@ export const reassign = async (req: Request, res: Response) => {
 };
 
 export const updateStatus = async (req: Request, res: Response) => {
-  const { requestId, status } = req.body;
-  if (!requestId || !status) return res.status(400).json({ message: "Missing fields" });
-  const valid = ["pending", "assigned", "in_progress", "completed", "cancelled"];
-  if (!valid.includes(status)) return res.status(400).json({ message: "Invalid status" });
-  const updated = await MobileMoneyRequest.findByIdAndUpdate(requestId, { status }, { new: true });
-  return res.json(updated);
+  try {
+    const { requestId, status } = req.body;
+    if (!requestId || !status) return res.status(400).json({ message: "Missing fields" });
+    
+    const valid = ["pending", "assigned", "in_progress", "completed", "cancelled"];
+    if (!valid.includes(status)) return res.status(400).json({ message: "Invalid status" });
+    
+    const oldRequest = await MobileMoneyRequest.findById(requestId);
+    if (!oldRequest) return res.status(404).json({ message: "Request not found" });
+    
+    const oldStatus = oldRequest.status || "unknown";
+    
+    const updated = await MobileMoneyRequest.findByIdAndUpdate(
+      requestId, 
+      { status }, 
+      { new: true }
+    );
+
+    // ✅ Send status update notifications
+    if (status !== oldStatus) {
+      try {
+        await sendStatusUpdateNotifications(updated, oldStatus, 'momo_request');
+      } catch (e) {
+        console.error("Failed to send momo status update notifications", e);
+      }
+    }
+
+    return res.json(updated);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Failed to update status" });
+  }
 };
+
+
 
 export default { createRequest, listAll, listMine, listAssignedToMe, reassign, updateStatus, trackByPhone };
 

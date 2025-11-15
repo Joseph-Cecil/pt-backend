@@ -101,6 +101,8 @@ export const sendPush = async (
       console.log("🗑️ Invalid FCM token - user should re-subscribe");
       // TODO: Remove invalid token from user document
     }
+    
+    throw err;
   }
 };
 

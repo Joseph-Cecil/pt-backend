@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import User from "../models/user";
-import { messaging } from "../utils/firebaseAdmin";
-
+import { messaging } from "../utils/firebaseAdmin"; // ✅ Fixed: capital A
+import { MulticastMessage } from "firebase-admin/messaging";
 
 // Save FCM token
 export const saveFCMToken = async (req: Request, res: Response) => {
@@ -105,7 +105,7 @@ export const sendTestNotification = async (req: Request, res: Response) => {
       token: fcmToken
     };
 
-    const response = await messaging.send(message); // ✅ Now works!
+    const response = await messaging.send(message);
     console.log(`✅ Test notification sent successfully:`, response);
 
     return res.json({ 
@@ -137,7 +137,7 @@ export const sendTestNotification = async (req: Request, res: Response) => {
 export const getFirebaseConfig = async (req: Request, res: Response) => {
   try {
     return res.json({
-      vapidKey: process.env.REACT_APP_FIREBASE_VAPID_KEY
+      vapidKey: process.env.FIREBASE_VAPID_KEY
     });
   } catch (err) {
     console.error("❌ Error getting Firebase config:", err);

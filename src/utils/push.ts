@@ -1,12 +1,5 @@
-import webpush from "web-push";
-
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY as string;
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY as string;
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:admin@example.com";
-
-if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
-  webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
-}
+import { messaging } from './firebaseAdmin'; // ✅ Fixed: capital A
+import { MulticastMessage } from 'firebase-admin/messaging';
 
 export interface PushNotificationPayload {
   title: string;
@@ -55,16 +48,82 @@ export const sendPush = async (subscription: any, payload: PushNotificationPaylo
   }
 };
 
-// Helper function to send notifications to multiple users
-export const sendPushToUsers = async (users: any[], payload: PushNotificationPayload) => {
-  const promises = users
-    .filter(user => user.pushSubscription)
-    .map(user => sendPush(user.pushSubscription, payload));
-  
+// Send notification to multiple FCM tokens
+export const sendPushToUsers = async (
+  users: any[], 
+  payload: PushNotificationPayload
+): Promise<void> => {
+  const fcmTokens = users
+    .map((user: any) => user.fcmToken) // ✅ Fixed: explicit any type
+    .filter((token: any): token is string => token && typeof token === 'string'); // ✅ Fixed: type guard
+
+  if (fcmTokens.length === 0) {
+    console.warn("⚠️ No FCM tokens found in users array");
+    console.warn(`   📊 Total users: ${users.length}`);
+    console.warn(`   📊 Users with fcmToken: 0`);
+    return;
+  }
+
+  console.log(`📤 Sending to ${fcmTokens.length} users...`);
+
   try {
-    await Promise.allSettled(promises);
-  } catch (error) {
-    console.error("Error sending bulk push notifications:", error);
+    const message: MulticastMessage = {
+      notification: {
+        title: payload.title,
+        body: payload.body,
+      },
+      data: {
+        type: payload.type,
+        orderId: payload.orderId || '',
+        timestamp: Date.now().toString(),
+        ...payload.data
+      },
+      tokens: fcmTokens,
+      android: {
+        priority: 'high' as const,
+        notification: {
+          sound: 'default',
+          channelId: 'orders'
+        }
+      },
+      webpush: {
+        notification: {
+          icon: '/logo.jpg',
+          badge: '/logo.jpg',
+          requireInteraction: payload.type === 'new_order'
+        }
+      }
+    };
+
+    const response = await messaging.sendEachForMulticast(message);
+    
+    // ✅ Detailed success/failure report
+    console.log(`\n📊 Bulk Notification Results:`);
+    console.log(`   ✅ Success: ${response.successCount}/${fcmTokens.length}`);
+    console.log(`   ❌ Failed: ${response.failureCount}/${fcmTokens.length}`);
+    
+    if (response.failureCount > 0) {
+      console.log(`\n   ⚠️ Failures:`);
+      response.responses.forEach((resp: any, idx: number) => { // ✅ Fixed: explicit types
+        if (!resp.success) {
+          console.log(`      • User ${idx + 1}: ${resp.error?.code || 'Unknown error'}`);
+          console.log(`        Token: ${fcmTokens[idx].substring(0, 20)}...`);
+        }
+      });
+    }
+    
+    // Log successful message IDs
+    if (response.successCount > 0) {
+      console.log(`\n   ✅ Successfully sent to ${response.successCount} device(s)`);
+      const successfulIds = response.responses
+        .filter((r: any) => r.success) // ✅ Fixed: explicit any type
+        .map((r: any) => r.messageId) // ✅ Fixed: explicit any type
+        .slice(0, 3); // Show first 3
+      console.log(`   🆔 Sample Message IDs:`, successfulIds);
+    }
+    
+  } catch (error: any) {
+    console.error("❌ Failed to send multicast FCM notification:", error.message);
   }
 };
 

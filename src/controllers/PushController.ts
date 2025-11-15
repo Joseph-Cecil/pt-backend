@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import User from "../models/user";
-import { sendPush } from "../utils/push";
+import { messaging } from "../utils/firebaseAdmin";
 
 export const saveSubscription = async (req: Request, res: Response) => {
   try {

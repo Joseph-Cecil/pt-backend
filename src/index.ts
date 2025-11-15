@@ -13,6 +13,7 @@ import pushRoutes from "./routes/pushRoutes";
 import authRoutes from "./routes/authRoutes";
 import deliveryRoutes from "./routes/deliveryRoutes";
 import mobileMoneyRoutes from "./routes/mobileMoneyRoutes";
+import handlerRoutes from "./routes/handlerRoutes";
 
 mongoose.connect(process.env.MONGODB_CONNECTION_STRING as string).then(() => 
     console.log("connected to a database"));
@@ -40,6 +41,7 @@ app.use("/api/order", orderRoute);
 app.use("/api/delivery", deliveryRoutes);
 app.use("/api/mobile-money", mobileMoneyRoutes);
 app.use("/api/make-request", StaticOrderRoute);
+app.use("/api/handler", handlerRoutes);
 
 
 app.listen(4000, () => {   

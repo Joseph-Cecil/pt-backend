@@ -55,21 +55,42 @@ SwiftGH Deliveries backend provides a robust API for managing:
 - **Regular Orders**: From restaurant menus with cart functionality
 - **Static Orders**: Custom orders for items not on menus
 - Order status tracking (pending → placed → preparing → ready → delivered)
-- Automatic delivery personnel assignment
+- **Smart Auto-Assignment**: Automatic delivery personnel assignment (prefers same area, falls back to random)
 - Order history and tracking
+- **Enhanced Order Details**: Explicit delivery and service fees
 
 ### 🚚 Delivery System
 - Delivery personnel management
-- Area-based assignment algorithm
+- **Intelligent Assignment Algorithm**: Area-based assignment with random fallback
 - Order pickup and delivery tracking
 - Delivery status updates
+- **Weekly Payout System**: Automated calculation of delivery personnel earnings
+- **Comprehensive Earnings**: Includes delivery fees, service fees, mobile money fees, and static order fees
+
+### 💰 Financial Management
+- **Dynamic Fee Configuration**: SuperAdmin can set delivery and service fee percentages
+- **Weekly Payout Tracking**: Automated calculation and management of delivery personnel wages
+- **Multi-Source Earnings**: 
+  - 60% of delivery fees from regular orders
+  - 60% of service fees from regular orders  
+  - 60% of mobile money transaction fees
+  - 60% of delivery fees from static orders
+- **Payout Status Management**: SuperAdmin can mark payouts as paid/unpaid
+- **Real-time Analytics**: Live dashboard with accurate financial data
+
+### 📱 Mobile Money Services
+- **Mobile Money Requests**: Users can request mobile money services
+- **Auto-Assignment**: Delivery personnel automatically assigned to mobile money requests
+- **Fee Calculation**: 3% transaction fee (capped at GHS 20)
+- **Enhanced Delivery Details**: Street name and house number collection
+- **Status Tracking**: Complete lifecycle from request to completion
 
 ### 👥 User Management
 - Multi-role user system:
-  - **Customers**: Browse, order, track
+  - **Customers**: Browse, order, track, mobile money requests
   - **Shop Owners**: Manage restaurants and orders
-  - **Delivery Personnel**: Manage assigned orders
-  - **Super Admin**: System administration
+  - **Delivery Personnel**: Manage assigned orders, track earnings
+  - **Super Admin**: System administration, financial management, analytics
 - User profile management
 - Area-based user organization
 
@@ -77,6 +98,14 @@ SwiftGH Deliveries backend provides a robust API for managing:
 - Web Push API integration
 - Real-time order notifications
 - Subscription management
+
+### 📊 Analytics & Reporting
+- **Live Analytics Dashboard**: Real-time data from database
+- **Multi-Period Views**: Today, week, month, year, all-time analytics
+- **Comprehensive Metrics**: Orders, revenue, delivery earnings, shop earnings
+- **Mobile Money Analytics**: Transaction volumes and fees
+- **Delivery Personnel Analytics**: Individual and aggregate performance
+- **Financial Transparency**: Complete breakdown of earnings and payouts
 
 ## 🗄 Database Models
 
@@ -145,6 +174,64 @@ SwiftGH Deliveries backend provides a robust API for managing:
   additionalInfo: string
   status: string
   deliveryPersonnel: ObjectId (ref: User)
+  createdAt: Date
+  updatedAt: Date
+}
+```
+
+### Mobile Money Request Model
+```typescript
+{
+  user: ObjectId (ref: User)
+  type: string
+  network: string
+  amount: number
+  fee: number
+  customerName: string
+  phoneNumber: string
+  areaName: string
+  streetName: string
+  houseNumber: string
+  notes: string
+  status: string
+  deliveryPersonnel: ObjectId (ref: User)
+  createdAt: Date
+  updatedAt: Date
+}
+```
+
+### Settings Model
+```typescript
+{
+  deliveryFeePercentage: number (default: 60)
+  serviceFeePercentage: number (default: 60)
+  defaultDeliveryFee: number (default: 5)
+  defaultServiceFeePercent: number (default: 0)
+  mobileMoneyFeeSharePercentage: number (default: 60)
+  effectiveFrom: Date
+  updatedAt: Date
+}
+```
+
+### Payout Model
+```typescript
+{
+  deliveryPersonnel: ObjectId (ref: User)
+  weekStart: Date
+  weekEnd: Date
+  amountDue: number
+  currency: string (default: "GHS")
+  isPaid: boolean (default: false)
+  paidAt: Date
+  breakdown: {
+    ordersCount: number
+    deliveryFeeShare: number
+    serviceFeeShare: number
+    mmFeeShare: number
+    staticFeeShare: number
+  }
+  createdAt: Date
+  updatedAt: Date
 }
 ```
 
@@ -173,16 +260,31 @@ SwiftGH Deliveries backend provides a robust API for managing:
 - `GET /admin-static-orders` - Get all static orders (admin)
 - `PATCH /admin-static-orders/:orderId` - Update static order
 - `PATCH /admin-static-orders/:orderId/reassign` - Reassign delivery personnel
+- `GET /delivery-static-orders` - Get assigned static orders (delivery)
+- `PATCH /delivery-static-orders/:orderId` - Update static order status (delivery)
+
+### Mobile Money Routes (`/api/mobile-money`)
+- `POST /` - Create mobile money request
+- `GET /track` - Track requests by phone number
+- `GET /my-requests` - Get user's mobile money requests
+- `GET /assigned` - Get assigned mobile money requests (delivery)
+- `PATCH /:requestId/status` - Update request status (delivery)
 
 ### Delivery Routes (`/api/delivery`)
 - `GET /my-orders` - Get assigned orders
 - `PATCH /:orderId/assign` - Self-assign order
 - `PATCH /:orderId/reassign` - Reassign order
+- `GET /payout/weekly` - Get weekly payout details
 
 ### Admin Routes (`/api/admin`)
 - `GET /users` - Get all users
 - `GET /restaurants` - Get all restaurants
 - `PATCH /users/:userId/role` - Update user role
+- `GET /settings` - Get system settings
+- `PATCH /settings` - Update system settings
+- `GET /payouts` - Get weekly payouts
+- `PATCH /payouts/:payoutId/toggle-paid` - Toggle payout paid status
+- `GET /analytics` - Get comprehensive analytics
 
 ## 🚀 Setup & Installation
 
@@ -242,6 +344,60 @@ VAPID_EMAIL=your-email@example.com
 PORT=5000
 NODE_ENV=development
 ```
+
+## 💰 Financial System & Payouts
+
+### How Delivery Personnel Earnings Work
+
+The system automatically calculates weekly earnings for delivery personnel based on multiple revenue streams:
+
+#### 1. **Regular Orders (Food Delivery)**
+- **Delivery Fee Share**: 60% of the delivery fee charged to customers
+- **Service Fee Share**: 60% of the service fee charged to customers
+- **Default Values**: If no specific fees are set, uses GHS 5.00 delivery fee
+
+#### 2. **Static Orders (Custom Delivery)**
+- **Delivery Fee Share**: 60% of the default delivery fee (GHS 5.00 per order)
+- **No Service Fee**: Static orders don't have service fees
+
+#### 3. **Mobile Money Services**
+- **Transaction Fee Share**: 60% of the mobile money transaction fee
+- **Fee Calculation**: 3% of transaction amount, capped at GHS 20.00
+
+#### 4. **Weekly Payout Calculation**
+- **Period**: Monday 00:00 to Saturday 23:59
+- **Formula**: `(Delivery Fees × 60%) + (Service Fees × 60%) + (MM Fees × 60%) + (Static Fees × 60%)`
+- **Status Tracking**: SuperAdmin can mark payouts as paid/unpaid
+- **Real-time Updates**: Delivery personnel see live earnings updates
+
+### SuperAdmin Financial Controls
+
+#### **Fee Configuration**
+SuperAdmins can adjust these percentages through the settings API:
+- `deliveryFeePercentage`: % of delivery fees for delivery personnel (default: 60%)
+- `serviceFeePercentage`: % of service fees for delivery personnel (default: 60%)
+- `mobileMoneyFeeSharePercentage`: % of MM fees for delivery personnel (default: 60%)
+- `defaultDeliveryFee`: Fallback delivery fee if not specified (default: GHS 5.00)
+- `defaultServiceFeePercent`: % of order total as service fee if not specified (default: 0%)
+
+#### **Payout Management**
+- **View All Payouts**: See weekly earnings for all delivery personnel
+- **Toggle Paid Status**: Mark individual payouts as paid/unpaid
+- **Real-time Analytics**: Live dashboard with accurate financial data
+- **Transparency**: Complete breakdown of earnings by source
+
+### Example Earnings Calculation
+
+**Scenario**: A delivery personnel completes:
+- 5 regular orders with GHS 5.00 delivery fee each
+- 3 static orders (GHS 5.00 default fee each)
+- 2 mobile money transactions (GHS 10.00 fee each)
+
+**Calculation**:
+- Regular orders: (5 × GHS 5.00) × 60% = GHS 15.00
+- Static orders: (3 × GHS 5.00) × 60% = GHS 9.00
+- Mobile money: (2 × GHS 10.00) × 60% = GHS 12.00
+- **Total Weekly Earnings**: GHS 36.00
 
 ## 📚 API Documentation
 

@@ -3,8 +3,7 @@ import { Request, Response } from "express";
 import Restaurant from "../models/restaurant";
 import mongoose from "mongoose";
 import Order from "../models/order";
-import { sendPush, sendPushToUsers, PushNotificationPayload } from "../utils/push";
-import User from "../models/user";
+
 
 const getMyRestaurant = async (req: Request, res: Response) => {
   try {

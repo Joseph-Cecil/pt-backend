@@ -5,13 +5,33 @@ import SystemSetting from "../models/systemSetting";
 import Advert from "../models/advert";
 
 const advertSchema = z.object({
-  imageUrl: z.string().url().optional(),
-  imageBase64: z.string().min(10).max(5_000_000).optional(),
   title: z.string().max(120).optional(),
-  redirectLink: z.string().url().optional(),
+  redirectLink: z.string().url().optional().or(z.literal("")),
   order: z.number().int().nonnegative().default(0),
   isActive: z.boolean().default(true),
 });
+
+// Helper function to parse FormData body
+const parseFormData = (body: any) => {
+  return {
+    title: body.title || undefined,
+    redirectLink: body.redirectLink || undefined,
+    order: body.order ? parseInt(body.order, 10) : 0,
+    isActive: body.isActive === "true" || body.isActive === true,
+  };
+};
+
+const uploadImage = async (file: Express.Multer.File) => {
+  const image = file;
+  const base64Image = image.buffer.toString("base64");
+  const dataURI = `data:${image.mimetype};base64,${base64Image}`;
+
+  const uploadResponse = await cloudinary.uploader.upload(dataURI, {
+    folder: "adverts",
+    invalidate: true,
+  });
+  return uploadResponse.url;
+};
 
 export const getBannerConfig = async (req: Request, res: Response) => {
   try {
@@ -66,32 +86,28 @@ export const toggleBanner = async (req: Request, res: Response) => {
 };
 
 export const createAdvert = async (req: Request, res: Response) => {
-  const parsed = advertSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res
-      .status(400)
-      .json({ message: parsed.error.errors.map((e) => e.message).join(", ") });
-  }
-
-  const { imageBase64, imageUrl, ...rest } = parsed.data;
-
-  if (!imageBase64 && !imageUrl) {
-    return res.status(400).json({ message: "Image is required" });
-  }
-
   try {
-    let finalImageUrl = imageUrl;
-    if (imageBase64) {
-      const upload = await cloudinary.uploader.upload(imageBase64, {
-        folder: "adverts",
-        invalidate: true,
-      });
-      finalImageUrl = upload.secure_url;
+    if (!req.file) {
+      return res.status(400).json({ message: "Image file is required" });
     }
 
+    // Parse FormData values
+    const parsedBody = parseFormData(req.body);
+    
+    const validated = advertSchema.safeParse(parsedBody);
+    if (!validated.success) {
+      return res
+        .status(400)
+        .json({ 
+          message: validated.error.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join(", ") 
+        });
+    }
+
+    const imageUrl = await uploadImage(req.file as Express.Multer.File);
+
     const advert = await Advert.create({
-      ...rest,
-      imageUrl: finalImageUrl,
+      ...validated.data,
+      imageUrl,
     });
 
     return res.status(201).json({ advert });
@@ -101,14 +117,59 @@ export const createAdvert = async (req: Request, res: Response) => {
   }
 };
 
+export const updateAdvert = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    
+    const advert = await Advert.findById(id);
+    if (!advert) {
+      return res.status(404).json({ message: "Advert not found" });
+    }
+
+    // Parse FormData values
+    const parsedBody = parseFormData(req.body);
+    
+    const validated = advertSchema.safeParse(parsedBody);
+    if (!validated.success) {
+      return res
+        .status(400)
+        .json({ 
+          message: validated.error.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join(", ") 
+        });
+    }
+
+    // Update fields
+    advert.title = validated.data.title;
+    advert.redirectLink = validated.data.redirectLink;
+    advert.order = validated.data.order;
+    advert.isActive = validated.data.isActive;
+
+    // Update image if new file is provided
+    if (req.file) {
+      const imageUrl = await uploadImage(req.file as Express.Multer.File);
+      advert.imageUrl = imageUrl;
+    }
+
+    await advert.save();
+    return res.json({ advert });
+  } catch (error) {
+    console.error("updateAdvert error", error);
+    return res.status(500).json({ message: "Failed to update advert" });
+  }
+};
+
 export const deleteAdvert = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    await Advert.findByIdAndDelete(id);
+    const advert = await Advert.findByIdAndDelete(id);
+    
+    if (!advert) {
+      return res.status(404).json({ message: "Advert not found" });
+    }
+    
     return res.json({ message: "Advert deleted" });
   } catch (error) {
     console.error("deleteAdvert error", error);
     return res.status(500).json({ message: "Failed to delete advert" });
   }
 };
-

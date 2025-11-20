@@ -7,6 +7,7 @@ export interface ProductDocument extends Document {
   category: string;
   description?: string;
   tags?: string[];
+  imageUrl?: string;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -20,6 +21,7 @@ const productSchema = new Schema<ProductDocument>(
     category: { type: String, required: true, lowercase: true, trim: true },
     description: { type: String, trim: true },
     tags: [{ type: String }],
+  imageUrl: { type: String, trim: true },
     isActive: { type: Boolean, default: true },
   },
   {

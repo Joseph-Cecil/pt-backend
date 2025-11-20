@@ -6,6 +6,7 @@ import WellnessOrder from "../models/wellnessOrder";
 import Product from "../models/product";
 import { generateTrackingId } from "../utils/tracking";
 import { sendEmail } from "../utils/emailServices";
+import { v2 as cloudinary } from "cloudinary";
 
 const ADMIN_EMAIL =
   process.env.ADMIN_ALERT_EMAIL ||
@@ -71,6 +72,12 @@ const productSchema = z.object({
   description: z.string().optional(),
   tags: z.array(z.string()).optional(),
   isActive: z.boolean().optional(),
+  imageUrl: z.string().url().optional(),
+  imageBase64: z
+    .string()
+    .min(10)
+    .max(5_000_000)
+    .optional(),
 });
 
 const buildValidationError = (error: z.ZodError) => {
@@ -307,8 +314,15 @@ export const getProducts = async (req: Request, res: Response) => {
       typeof req.query.category === "string"
         ? req.query.category.toLowerCase()
         : undefined;
+    const includeInactive = req.query.includeInactive === "true";
 
-    const filters: Record<string, unknown> = { isActive: true };
+    const filters: Record<string, unknown> = {};
+    if (!includeInactive) {
+      filters.isActive = true;
+    } else if (!isAdminRequest(req)) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
     if (category && category !== "all") {
       filters.category = category;
     }
@@ -334,7 +348,27 @@ export const createProduct = async (req: Request, res: Response) => {
         .json({ message: buildValidationError(parsed.error) });
     }
 
-    const product = await Product.create(parsed.data);
+    const { imageBase64, ...productPayload } = parsed.data;
+    let finalImageUrl = productPayload.imageUrl;
+
+    if (imageBase64) {
+      try {
+        const upload = await cloudinary.uploader.upload(imageBase64, {
+          folder: "products",
+          invalidate: true,
+        });
+        finalImageUrl = upload.secure_url;
+      } catch (error) {
+        console.error("Failed to upload product image", error);
+        return res.status(500).json({ message: "Failed to upload product image" });
+      }
+    }
+
+    const product = await Product.create({
+      ...productPayload,
+      imageUrl: finalImageUrl,
+    });
+
     return res.status(201).json({ product });
   } catch (error) {
     console.error("createProduct error", error);

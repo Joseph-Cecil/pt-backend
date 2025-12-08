@@ -1,22 +1,78 @@
-import { messaging } from './firebaseAdmin'; // ✅ Fixed: capital A
+import { messaging } from './firebaseAdmin';
 import { MulticastMessage } from 'firebase-admin/messaging';
+import Notification from '../models/Notification';
+import mongoose from 'mongoose';
 
 export interface PushNotificationPayload {
   title: string;
   body: string;
   orderId?: string;
-  type: 'new_order' | 'status_update' | 'order_paid' | 'order_ready';
+  type: 'new_order' | 'status_update' | 'order_paid' | 'order_ready' | 'mobile_money' | 'gas' | 'wellness' | 'system';
   data?: Record<string, any>;
 }
 
+// Helper function to save notification to database
+const saveNotificationToDatabase = async (
+  userId: mongoose.Types.ObjectId | string,
+  payload: PushNotificationPayload
+): Promise<void> => {
+  try {
+    // Map notification type to database type
+    let notificationType: 'order' | 'delivery' | 'payment' | 'system' | 'mobile_money' | 'gas' | 'wellness';
+
+    switch (payload.type) {
+      case 'new_order':
+      case 'order_ready':
+        notificationType = 'order';
+        break;
+      case 'status_update':
+        notificationType = 'delivery';
+        break;
+      case 'order_paid':
+        notificationType = 'payment';
+        break;
+      case 'mobile_money':
+        notificationType = 'mobile_money';
+        break;
+      case 'gas':
+        notificationType = 'gas';
+        break;
+      case 'wellness':
+        notificationType = 'wellness';
+        break;
+      default:
+        notificationType = 'system';
+    }
+
+    const notification = new Notification({
+      user: userId,
+      title: payload.title,
+      body: payload.body,
+      type: notificationType,
+      data: {
+        orderId: payload.orderId,
+        ...payload.data,
+      },
+      isRead: false,
+    });
+
+    await notification.save();
+    console.log(`✅ Notification saved to database for user: ${userId}`);
+  } catch (error) {
+    console.error('❌ Failed to save notification to database:', error);
+    // Don't throw - we don't want to fail FCM send if DB save fails
+  }
+};
+
 // Send notification to single FCM token
 export const sendPush = async (
-  fcmTokenOrSubscription: string | any, 
-  payload: PushNotificationPayload
+  fcmTokenOrSubscription: string | any,
+  payload: PushNotificationPayload,
+  userId?: mongoose.Types.ObjectId | string
 ): Promise<void> => {
   // Handle both FCM tokens (new) and push subscriptions (old/legacy)
   let fcmToken: string | null = null;
-  
+
   if (typeof fcmTokenOrSubscription === 'string') {
     fcmToken = fcmTokenOrSubscription;
   } else if (fcmTokenOrSubscription?.endpoint) {
@@ -31,6 +87,11 @@ export const sendPush = async (
   if (!fcmToken) {
     console.warn("⚠️ No FCM token provided");
     return;
+  }
+
+  // Save notification to database if userId provided
+  if (userId) {
+    await saveNotificationToDatabase(userId, payload);
   }
 
   try {
@@ -80,24 +141,24 @@ export const sendPush = async (
 
     // ✅ Send and log the response
     const response = await messaging.send(message);
-    
+
     // ✅ This confirms Firebase accepted the message
     console.log(`✅ FCM message sent successfully!`);
     console.log(`   📧 Title: ${payload.title}`);
     console.log(`   🎯 Token: ${fcmToken.substring(0, 20)}...`);
     console.log(`   🆔 Message ID: ${response}`);
     console.log(`   📱 Type: ${payload.type}`);
-    
+
   } catch (error: any) {
     console.error("❌ Failed to send FCM notification:");
     console.error(`   📧 Title: ${payload.title}`);
     console.error(`   🎯 Token: ${fcmToken.substring(0, 20)}...`);
     console.error(`   ⚠️ Error Code: ${error.code}`);
     console.error(`   ⚠️ Error Message: ${error.message}`);
-    
+
     // Handle invalid tokens
-    if (error.code === 'messaging/invalid-registration-token' || 
-        error.code === 'messaging/registration-token-not-registered') {
+    if (error.code === 'messaging/invalid-registration-token' ||
+      error.code === 'messaging/registration-token-not-registered') {
       console.log("🗑️ Invalid FCM token - user should re-subscribe");
       // TODO: Remove invalid token from user document
     }
@@ -106,12 +167,12 @@ export const sendPush = async (
 
 // Send notification to multiple FCM tokens
 export const sendPushToUsers = async (
-  users: any[], 
+  users: any[],
   payload: PushNotificationPayload
 ): Promise<void> => {
   const fcmTokens = users
-    .map((user: any) => user.fcmToken) // ✅ Fixed: explicit any type
-    .filter((token: any): token is string => token && typeof token === 'string'); // ✅ Fixed: type guard
+    .map((user: any) => user.fcmToken)
+    .filter((token: any): token is string => token && typeof token === 'string');
 
   if (fcmTokens.length === 0) {
     console.warn("⚠️ No FCM tokens found in users array");
@@ -119,6 +180,13 @@ export const sendPushToUsers = async (
     console.warn(`   📊 Users with fcmToken: 0`);
     return;
   }
+
+  // Save notifications to database for all users
+  const savePromises = users
+    .filter((user: any) => user._id)
+    .map((user: any) => saveNotificationToDatabase(user._id, payload));
+
+  await Promise.allSettled(savePromises);
 
   console.log(`📤 Sending to ${fcmTokens.length} users...`);
 
@@ -152,32 +220,32 @@ export const sendPushToUsers = async (
     };
 
     const response = await messaging.sendEachForMulticast(message);
-    
+
     // ✅ Detailed success/failure report
     console.log(`\n📊 Bulk Notification Results:`);
     console.log(`   ✅ Success: ${response.successCount}/${fcmTokens.length}`);
     console.log(`   ❌ Failed: ${response.failureCount}/${fcmTokens.length}`);
-    
+
     if (response.failureCount > 0) {
       console.log(`\n   ⚠️ Failures:`);
-      response.responses.forEach((resp: any, idx: number) => { // ✅ Fixed: explicit types
+      response.responses.forEach((resp: any, idx: number) => {
         if (!resp.success) {
           console.log(`      • User ${idx + 1}: ${resp.error?.code || 'Unknown error'}`);
           console.log(`        Token: ${fcmTokens[idx].substring(0, 20)}...`);
         }
       });
     }
-    
+
     // Log successful message IDs
     if (response.successCount > 0) {
       console.log(`\n   ✅ Successfully sent to ${response.successCount} device(s)`);
       const successfulIds = response.responses
-        .filter((r: any) => r.success) // ✅ Fixed: explicit any type
-        .map((r: any) => r.messageId) // ✅ Fixed: explicit any type
+        .filter((r: any) => r.success)
+        .map((r: any) => r.messageId)
         .slice(0, 3); // Show first 3
       console.log(`   🆔 Sample Message IDs:`, successfulIds);
     }
-    
+
   } catch (error: any) {
     console.error("❌ Failed to send multicast FCM notification:", error.message);
   }

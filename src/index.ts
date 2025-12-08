@@ -1,8 +1,8 @@
-import express, {Request, Response} from 'express';
+import express, { Request, Response } from 'express';
 import cors from "cors";
 import "dotenv/config";
 import mongoose from 'mongoose';
-import {v2 as cloudinary} from "cloudinary";
+import { v2 as cloudinary } from "cloudinary";
 import myUserRoute from "./routes/myUserRoutes";
 import myRestaurantRoute from "./routes/MyRestaurantRoute";
 import restaurantRoute from './routes/RestaurantRoute';
@@ -16,22 +16,24 @@ import mobileMoneyRoutes from "./routes/mobileMoneyRoutes";
 import handlerRoutes from "./routes/handlerRoutes";
 import serviceOrderRoutes from "./routes/serviceOrderRoutes";
 import bannerRoutes from "./routes/bannerRoutes";
+import notificationRoutes from "./routes/notificationRoutes";
+import settingsRoutes from "./routes/settingsRoutes";
 
-mongoose.connect(process.env.MONGODB_CONNECTION_STRING as string).then(() => 
+mongoose.connect(process.env.MONGODB_CONNECTION_STRING as string).then(() =>
     console.log("connected to a database"));
 
-    cloudinary.config({
-        cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-        api_key: process.env.CLOUDINARY_API_KEY,
-        api_secret: process.env.CLOUDINARY_API_SECRET
-    })
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET
+})
 
 const app = express();
 app.use(express.json());
 app.use(cors());
 
 app.get("/health", async (req: Request, res: Response) => {
-    res.send({message: "Health is OK"})
+    res.send({ message: "Health is OK" })
 })
 app.use("/api/admin-order", adminRoutes);
 app.use("/api/auth", authRoutes);
@@ -46,8 +48,10 @@ app.use("/api/make-request", StaticOrderRoute);
 app.use("/api/handler", handlerRoutes);
 app.use("/api", serviceOrderRoutes);
 app.use("/api", bannerRoutes);
+app.use("/api/notifications", notificationRoutes);
+app.use("/api/user/settings", settingsRoutes);
 
 
-app.listen(4000, () => {   
+app.listen(4000, () => {
     console.log(`Sever started on localhost 4000`)
 });

@@ -4,6 +4,7 @@ import Restaurant from "../models/restaurant";
 import User from "../models/user";
 import Order from "../models/order";
 import { sendNewOrderNotifications, sendStatusUpdateNotifications } from "../utils/orderNotifications";
+import { calculateDeliveryFee } from "../utils/deliveryFees";
 
 const getMyorders = async (req: Request, res: Response) => {
   try {
@@ -103,13 +104,34 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Restaurant not found" });
     }
 
+    // Calculate expected delivery fee based on restaurant area
+    const expectedDeliveryFee = calculateDeliveryFee(restaurant.areaName);
+    const clientDeliveryFee = (req.body as any).deliveryFee;
+
+    // Use client-provided fee or calculate it
+    let deliveryFee = expectedDeliveryFee;
+
+    if (clientDeliveryFee !== undefined) {
+      // Validate that client sent correct fee (with tolerance for floating point)
+      if (Math.abs(clientDeliveryFee - expectedDeliveryFee) > 0.01) {
+        console.warn(
+          `⚠️ Delivery fee mismatch for ${restaurant.restaurantName} (${restaurant.areaName}). ` +
+          `Expected: ₵${expectedDeliveryFee}, Received: ₵${clientDeliveryFee}. Using expected fee.`
+        );
+      } else {
+        deliveryFee = clientDeliveryFee;
+      }
+    }
+
+    console.log(`📦 Delivery fee for ${restaurant.areaName}: ₵${deliveryFee}`);
+
     const newOrder = new Order({
       restaurant: restaurant,
       user: req.userId,
       status: "pending",
       deliveryDetails: checkoutSessionRequest.deliveryDetails,
       totalAmount: checkoutSessionRequest.totalAmount,
-      deliveryFee: (req.body as any).deliveryFee || 0,
+      deliveryFee: deliveryFee,
       serviceFee: (req.body as any).serviceFee || 0,
       cartItems: checkoutSessionRequest.cartItems,
       createdAt: new Date(),
@@ -136,7 +158,7 @@ const createCheckoutSession = async (req: Request, res: Response) => {
         if (allDeliveryPersonnel.length > 0) {
           deliveryUser =
             allDeliveryPersonnel[
-              Math.floor(Math.random() * allDeliveryPersonnel.length)
+            Math.floor(Math.random() * allDeliveryPersonnel.length)
             ];
         }
       }

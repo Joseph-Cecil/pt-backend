@@ -210,11 +210,7 @@ export const createDeliveryPersonnel = async (req: Request, res: Response) => {
 export const getAllHandlers = async (req: Request, res: Response) => {
   try {
     const handlers = await User.find({ role: "handler" })
-      .select("_id name email phoneNumber areaName createdAt")
-      .populate({
-        path: "handlerId",
-        select: "name email"
-      });
+      .select("_id name email phoneNumber areaName createdAt");
 
     // Get delivery personnel count for each handler
     const handlersWithStats = await Promise.all(

@@ -1,7 +1,77 @@
 import { Request, Response, NextFunction } from "express";
+import { z, ZodSchema } from "zod";
 import { body, validationResult } from "express-validator";
 
-const handleValidationErrors = async (
+// ─── Generic Zod middleware factory ──────────────────────────────────────────
+
+export const validateBody = (schema: ZodSchema) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    const result = schema.safeParse(req.body);
+    if (!result.success) {
+      return res.status(400).json({
+        message: "Validation failed",
+        errors: result.error.flatten().fieldErrors,
+      });
+    }
+    req.body = result.data; // replace with sanitized/coerced data
+    next();
+  };
+
+// ─── Schemas ─────────────────────────────────────────────────────────────────
+
+export const registerSchema = z.object({
+  email: z.string().email("Invalid email address"),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .regex(/\d/, "Password must contain at least one number"),
+  name: z.string().min(1).max(100).optional(),
+  phoneNumber: z.string().max(20).optional(),
+});
+
+export const loginSchema = z.object({
+  email: z.string().email("Invalid email address"),
+  password: z.string().min(1, "Password is required"),
+});
+
+export const mobileMoneyCreateSchema = z.object({
+  type: z.enum(["deposit", "withdraw", "cashout", "cashin"], {
+    errorMap: () => ({ message: "type must be deposit, withdraw, cashout, or cashin" }),
+  }),
+  network: z.enum(["MTN", "Vodafone", "AirtelTigo", "Other"], {
+    errorMap: () => ({ message: "network must be MTN, Vodafone, AirtelTigo, or Other" }),
+  }),
+  amount: z
+    .number({ invalid_type_error: "amount must be a number" })
+    .positive("Amount must be positive")
+    .max(50000, "Amount exceeds maximum of 50,000"),
+  customerName: z.string().min(1, "Customer name is required").max(100),
+  phoneNumber: z.string().min(7, "Invalid phone number").max(20),
+  notes: z.string().max(500).optional(),
+  areaName: z.string().max(100).optional(),
+  streetName: z.string().max(200).optional(),
+  houseNumber: z.string().max(50).optional(),
+});
+
+export const mobileMoneyStatusSchema = z.object({
+  requestId: z.string().min(1, "Request ID is required"),
+  status: z.enum(["pending", "assigned", "in_progress", "completed", "cancelled"], {
+    errorMap: () => ({ message: "Invalid status value" }),
+  }),
+});
+
+export const rateOrderSchema = z.object({
+  score: z
+    .number({ invalid_type_error: "score must be a number" })
+    .int("Score must be a whole number")
+    .min(1, "Rating must be at least 1")
+    .max(5, "Rating must be at most 5"),
+  comment: z.string().max(1000).optional(),
+});
+
+// ─── Legacy express-validator validators (kept for existing routes) ───────────
+
+const handleValidationErrors = (
   req: Request,
   res: Response,
   next: NextFunction
@@ -33,6 +103,6 @@ export const validateMyRestaurantRequest = [
   body("cuisines").isArray().withMessage("Cuisines must be an array").not().isEmpty().withMessage("Cuisines Array cannot be empty"),
   body("menuItems").isArray().withMessage("Menu items must be an array"),
   body("menuItems.*.name").notEmpty().withMessage("Menu item name is required"),
-  body("menuItems.*.price").isFloat({min: 0}).withMessage("Menu Item Pice is required and must be a positive number"),
+  body("menuItems.*.price").isFloat({ min: 0 }).withMessage("Menu Item Price is required and must be a positive number"),
   handleValidationErrors,
 ];

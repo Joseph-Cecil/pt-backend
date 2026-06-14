@@ -17,6 +17,9 @@ const mobileMoneyRequestSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+mobileMoneyRequestSchema.index({ deliveryPersonnel: 1, status: 1 });
+mobileMoneyRequestSchema.index({ createdAt: -1 });
+
 const MobileMoneyRequest = mongoose.model("MobileMoneyRequest", mobileMoneyRequestSchema);
 export default MobileMoneyRequest;
 

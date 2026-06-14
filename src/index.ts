@@ -1,6 +1,12 @@
-import express, { Request, Response } from 'express';
-import cors from "cors";
 import "dotenv/config";
+import { env } from "./config/env"; // validates all env vars at startup
+
+import express, { Request, Response } from 'express';
+import { logger } from "./utils/logger";
+import cors from "cors";
+import cookieParser from "cookie-parser";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
 import mongoose from 'mongoose';
 import { v2 as cloudinary } from "cloudinary";
 import myUserRoute from "./routes/myUserRoutes";
@@ -19,22 +25,64 @@ import bannerRoutes from "./routes/bannerRoutes";
 import notificationRoutes from "./routes/notificationRoutes";
 import settingsRoutes from "./routes/settingsRoutes";
 
-mongoose.connect(process.env.MONGODB_CONNECTION_STRING as string).then(() =>
-    console.log("connected to a database"));
+mongoose.connect(env.MONGODB_CONNECTION_STRING).then(() =>
+    logger.info("Connected to database"));
 
 cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET
-})
+    cloud_name: env.CLOUDINARY_CLOUD_NAME,
+    api_key: env.CLOUDINARY_API_KEY,
+    api_secret: env.CLOUDINARY_API_SECRET,
+});
 
 const app = express();
-app.use(express.json());
-app.use(cors());
 
-app.get("/health", async (req: Request, res: Response) => {
-    res.send({ message: "Health is OK" })
-})
+// Security headers
+app.use(helmet());
+
+// CORS — only allow the configured frontend origin
+const allowedOrigins = [
+    env.FRONTEND_URL ?? "http://localhost:5173",
+    "http://localhost:5173",
+];
+app.use(cors({
+    origin: (origin, callback) => {
+        // Allow server-to-server requests (no origin) and listed origins
+        if (!origin || allowedOrigins.includes(origin)) {
+            callback(null, true);
+        } else {
+            callback(new Error("Not allowed by CORS"));
+        }
+    },
+    credentials: true,
+}));
+
+app.use(express.json({ limit: "2mb" }));
+app.use(cookieParser());
+
+// Rate limiting — strict on auth, relaxed on general API
+const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: "Too many requests, please try again later." },
+});
+
+const apiLimiter = rateLimit({
+    windowMs: 60 * 1000, // 1 minute
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: "Too many requests, please try again later." },
+});
+
+app.use("/api/auth", authLimiter);
+app.use("/api", apiLimiter);
+
+app.get("/health", (_req: Request, res: Response) => {
+    res.json({ message: "Health is OK" });
+});
+
 app.use("/api/admin-order", adminRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/push", pushRoutes);
@@ -51,7 +99,6 @@ app.use("/api", bannerRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/user/settings", settingsRoutes);
 
-
-app.listen(4000, () => {
-    console.log(`Sever started on localhost 4000`)
+app.listen(env.PORT, () => {
+    logger.info({ port: env.PORT }, "Server started");
 });

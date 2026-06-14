@@ -48,13 +48,9 @@ export const createRequest = async (req: Request, res: Response) => {
       deliveryPersonnel
     });
 
-    // ✅ Send notifications for new mobile money request
-    try {
-      await sendNewMomoRequestNotifications(mm);
-      console.log("✅ Mobile money request notifications sent successfully");
-    } catch (e) {
-      console.error("❌ Failed to send mobile money request notifications", e);
-    }
+    sendNewMomoRequestNotifications(mm).catch((e) =>
+      console.error("❌ Failed to send mobile money request notifications", e)
+    );
 
     return res.status(201).json(mm);
   } catch (e) {
@@ -64,36 +60,61 @@ export const createRequest = async (req: Request, res: Response) => {
 };
 
 export const trackByPhone = async (req: Request, res: Response) => {
-  const { phone } = req.params as any;
-  if (!phone) return res.status(400).json({ message: "Phone required" });
-  const list = await MobileMoneyRequest.find({ phoneNumber: phone }).sort({ createdAt: -1 });
-  return res.json(list);
+  try {
+    const { phone } = req.params as any;
+    if (!phone) return res.status(400).json({ message: "Phone required" });
+    const list = await MobileMoneyRequest.find({ phoneNumber: phone }).sort({ createdAt: -1 });
+    return res.json(list);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Failed to fetch requests" });
+  }
 };
 
 export const listAll = async (_req: Request, res: Response) => {
-  const list = await MobileMoneyRequest.find().populate("user").populate("deliveryPersonnel").sort({ createdAt: -1 });
-  return res.json(list);
+  try {
+    const list = await MobileMoneyRequest.find().populate("user").populate("deliveryPersonnel").sort({ createdAt: -1 });
+    return res.json(list);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Failed to list requests" });
+  }
 };
 
 export const listMine = async (req: Request, res: Response) => {
-  const userId = (req as any).userId;
-  const list = await MobileMoneyRequest.find({ user: userId }).sort({ createdAt: -1 });
-  return res.json(list);
+  try {
+    const userId = (req as any).userId;
+    const list = await MobileMoneyRequest.find({ user: userId }).sort({ createdAt: -1 });
+    return res.json(list);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Failed to list requests" });
+  }
 };
 
 export const listAssignedToMe = async (req: Request, res: Response) => {
-  const userId = (req as any).userId;
-  const list = await MobileMoneyRequest.find({ deliveryPersonnel: userId }).sort({ createdAt: -1 });
-  return res.json(list);
+  try {
+    const userId = (req as any).userId;
+    const list = await MobileMoneyRequest.find({ deliveryPersonnel: userId }).sort({ createdAt: -1 });
+    return res.json(list);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Failed to list requests" });
+  }
 };
 
 export const reassign = async (req: Request, res: Response) => {
-  const { requestId, deliveryPersonnelId } = req.body;
-  if (!requestId || !deliveryPersonnelId) return res.status(400).json({ message: "Missing fields" });
-  const person = await User.findOne({ _id: deliveryPersonnelId, role: "delivery" });
-  if (!person) return res.status(404).json({ message: "Delivery personnel not found" });
-  const updated = await MobileMoneyRequest.findByIdAndUpdate(requestId, { deliveryPersonnel: person._id, status: "assigned" }, { new: true });
-  return res.json(updated);
+  try {
+    const { requestId, deliveryPersonnelId } = req.body;
+    if (!requestId || !deliveryPersonnelId) return res.status(400).json({ message: "Missing fields" });
+    const person = await User.findOne({ _id: deliveryPersonnelId, role: "delivery" });
+    if (!person) return res.status(404).json({ message: "Delivery personnel not found" });
+    const updated = await MobileMoneyRequest.findByIdAndUpdate(requestId, { deliveryPersonnel: person._id, status: "assigned" }, { new: true });
+    return res.json(updated);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Failed to reassign" });
+  }
 };
 
 export const updateStatus = async (req: Request, res: Response) => {
@@ -115,13 +136,10 @@ export const updateStatus = async (req: Request, res: Response) => {
       { new: true }
     );
 
-    // ✅ Send status update notifications
     if (status !== oldStatus) {
-      try {
-        await sendStatusUpdateNotifications(updated, oldStatus, 'momo_request');
-      } catch (e) {
-        console.error("Failed to send momo status update notifications", e);
-      }
+      sendStatusUpdateNotifications(updated, oldStatus, "momo_request").catch((e) =>
+        console.error("Failed to send momo status update notifications", e)
+      );
     }
 
     return res.json(updated);

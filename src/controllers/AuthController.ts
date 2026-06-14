@@ -9,9 +9,16 @@ const generateToken = (id: string, role: string) => {
   });
 };
 
+const COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "strict" as const,
+  maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+};
+
 export const register = async (req: Request, res: Response) => {
   try {
-    const { email, password, name, phoneNumber, role } = req.body;
+    const { email, password, name, phoneNumber } = req.body;
     if (!email || !password) {
       return res.status(400).json({ message: "Email and password are required" });
     }
@@ -25,10 +32,11 @@ export const register = async (req: Request, res: Response) => {
       passwordHash,
       name,
       phoneNumber,
-      role: role || "customer",
+      role: "customer", // role is never accepted from the client
     });
     const token = generateToken(user._id.toString(), user.get("role"));
-    return res.status(201).json({ token });
+    res.cookie("auth_token", token, COOKIE_OPTIONS);
+    return res.status(201).json({ token, user: { id: user._id, email: user.email, role: user.role, name: user.name } });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: "Registration failed" });
@@ -50,7 +58,8 @@ export const login = async (req: Request, res: Response) => {
       return res.status(401).json({ message: "Invalid credentials" });
     }
     const token = generateToken(user._id.toString(), user.get("role"));
-    return res.json({ token });
+    res.cookie("auth_token", token, COOKIE_OPTIONS);
+    return res.json({ token, user: { id: user._id, email: user.email, role: user.role, name: user.name } });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: "Login failed" });
@@ -68,5 +77,10 @@ export const me = async (req: Request, res: Response) => {
   }
 };
 
-export default { register, login, me };
+export const logout = async (req: Request, res: Response) => {
+  res.clearCookie("auth_token", COOKIE_OPTIONS);
+  return res.json({ message: "Logged out" });
+};
+
+export default { register, login, me, logout };
 

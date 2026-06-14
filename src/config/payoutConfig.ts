@@ -1,0 +1,5 @@
+export const PAYOUT_CONFIG = {
+  DELIVERY_SHARE_PCT: 0.60,
+  PER_ORDER_BASE_FEE: 5,
+  MM_SHARE_PCT: 0.60,
+} as const;

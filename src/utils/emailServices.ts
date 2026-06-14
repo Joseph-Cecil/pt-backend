@@ -3,8 +3,8 @@ import { Resend } from 'resend';
 // Initialize Resend
 const resend = new Resend(process.env.RESEND_API_KEY);
 
-// Testing mode - send all emails to your address
-const IS_TESTING = process.env.NODE_ENV !== 'production';
+// Redirect emails only when NODE_ENV is explicitly "test" — never in development or production
+const IS_TESTING = process.env.NODE_ENV === 'test';
 const TEST_EMAIL = process.env.TEST_EMAIL || 'jodoi084@gmail.com';
 
 // Email configuration

@@ -3,12 +3,12 @@ import jwt from "jsonwebtoken";
 import User from "../models/user";
 
 declare global {
-    namespace Express {
-        interface Request {
-            userId: string;
-            role?: string
-        }
+  namespace Express {
+    interface Request {
+      userId: string;
+      role?: string
     }
+  }
 }
 
 export const authenticate = async (
@@ -16,28 +16,30 @@ export const authenticate = async (
   res: Response,
   next: NextFunction
 ) => {
-    const {authorization} = req.headers;
+  let token = req.cookies?.auth_token;
 
-    if(!authorization || !authorization.startsWith("Bearer ")) {
-        return res.sendStatus(401); 
+  if (!token && req.headers.authorization && req.headers.authorization.startsWith("Bearer ")) {
+    token = req.headers.authorization.split(" ")[1];
+  }
+
+  if (!token) {
+    return res.sendStatus(401);
+  }
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & { id: string, role?: string };
+    const user = await User.findById(decoded.id);
+
+    if (!user) {
+      return res.sendStatus(401);
     }
 
-    const token = authorization.split(" ")[1];
-
-    try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & { id: string, role?: string };
-        const user = await User.findById(decoded.id);
-
-        if(!user) {
-            return res.sendStatus(401);
-        }
-
-        req.userId = user._id.toString();
-        (req as any).role = user.get("role");
-        next();
-    } catch (error) {
-        return res.sendStatus(401);
-    }
+    req.userId = user._id.toString();
+    (req as any).role = user.get("role");
+    next();
+  } catch (error) {
+    return res.sendStatus(401);
+  }
 };
 
 export const authorize = (...allowedRoles: string[]) => {

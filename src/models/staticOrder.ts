@@ -31,5 +31,8 @@ const staticOrderSchema = new mongoose.Schema({
     createdAt: { type: Date, default: Date.now }
 });
 
+staticOrderSchema.index({ deliveryPersonnel: 1, status: 1 });
+staticOrderSchema.index({ status: 1, createdAt: -1 });
+
 const StaticOrder = mongoose.model("StaticOrder", staticOrderSchema);
 export default StaticOrder;

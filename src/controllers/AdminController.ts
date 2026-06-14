@@ -4,6 +4,9 @@ import { Request, Response } from "express";
 import User from "../models/user";
 import Settings from "../models/settings";
 import Payout from "../models/payout";
+import { logAdminAction } from "../utils/audit";
+import { isValidStatus } from "../utils/orderStatus";
+import { PAYOUT_CONFIG } from "../config/payoutConfig";
 
 const getOrder = async (req: Request, res: Response) => {
     try {
@@ -57,13 +60,30 @@ const adminUpdateOrderStatus = async (req: Request, res: Response) => {
     const { orderId } = req.params;
     const { status } = req.body;
 
-    const order = await Order.findById(orderId);
-    if (!order) {
+    if (!isValidStatus(status)) {
+      return res.status(400).json({ message: `Invalid status value: ${status}` });
+    }
+
+    const existing = await Order.findById(orderId).select("status").lean();
+    if (!existing) {
       return res.status(404).json({ message: "order not found" });
     }
 
-    order.status = status;
-    await order.save();
+    const previousStatus = existing.status;
+    const order = await Order.findByIdAndUpdate(
+      orderId,
+      { $set: { status } },
+      { new: true }
+    );
+
+    logAdminAction({
+      actor: req.userId,
+      action: "ORDER_STATUS_CHANGED",
+      targetModel: "Order",
+      targetId: orderId,
+      metadata: { from: previousStatus, to: status },
+      ip: req.ip,
+    });
 
     res.status(200).json(order);
   } catch (error) {
@@ -76,34 +96,32 @@ const verifyRestaurant = async (req: Request, res: Response) => {
   try {
     const { restaurantId } = req.params;
     const { verified } = req.body as { verified: boolean };
-    
-    // Find restaurant and populate the user field to get user information
+
     const restaurant = await Restaurant.findById(restaurantId).populate('user');
-    
     if (!restaurant) {
       return res.status(404).json({ message: "Restaurant not found" });
     }
-    
-    // Update restaurant verification status
+
+    const previousVerified = restaurant.verified;
     restaurant.verified = verified;
     await restaurant.save();
-    
-    // If restaurant is being verified (not unverified) and has a user associated
+
     if (verified && restaurant.user) {
-      // Get the user ID from the restaurant
-      const userId = restaurant.user._id;
-      
+      const userId = (restaurant.user as any)._id;
       if (userId) {
-        // Update the user's role to shop_owner
         await User.findByIdAndUpdate(userId, { role: "shop_owner" });
-        console.log(`User ${userId} role updated to shop_owner`);
-      } else {
-        console.log(`Restaurant ${restaurantId} has a user reference but no user ID`);
       }
-    } else if (verified) {
-      console.log(`Restaurant ${restaurantId} has no associated user`);
     }
-    
+
+    logAdminAction({
+      actor: req.userId,
+      action: verified ? "RESTAURANT_VERIFIED" : "RESTAURANT_UNVERIFIED",
+      targetModel: "Restaurant",
+      targetId: restaurantId,
+      metadata: { previousVerified },
+      ip: req.ip,
+    });
+
     res.json(restaurant);
   } catch (e) {
     console.log(e);
@@ -117,6 +135,15 @@ const disableRestaurant = async (req: Request, res: Response) => {
     const { disabled } = req.body as { disabled: boolean };
     const restaurant = await Restaurant.findByIdAndUpdate(restaurantId, { disabled }, { new: true });
     if (!restaurant) return res.status(404).json({ message: "Restaurant not found" });
+
+    logAdminAction({
+      actor: req.userId,
+      action: disabled ? "RESTAURANT_DISABLED" : "RESTAURANT_ENABLED",
+      targetModel: "Restaurant",
+      targetId: restaurantId,
+      ip: req.ip,
+    });
+
     res.json(restaurant);
   } catch (e) {
     console.log(e);
@@ -156,6 +183,7 @@ export const updateSettings = async (req: Request, res: Response) => {
     const { deliveryFeePercentage, serviceFeePercentage, effectiveFrom, defaultDeliveryFee, defaultServiceFeePercent, mobileMoneyFeeSharePercentage } = req.body as any;
     let settings = await Settings.findOne();
     if (!settings) settings = new Settings({});
+    const before = settings.toObject();
     if (typeof deliveryFeePercentage === "number") settings.deliveryFeePercentage = deliveryFeePercentage;
     if (typeof serviceFeePercentage === "number") settings.serviceFeePercentage = serviceFeePercentage;
     if (typeof defaultDeliveryFee === "number") settings.defaultDeliveryFee = defaultDeliveryFee;
@@ -163,6 +191,14 @@ export const updateSettings = async (req: Request, res: Response) => {
     if (typeof mobileMoneyFeeSharePercentage === "number") settings.mobileMoneyFeeSharePercentage = mobileMoneyFeeSharePercentage;
     if (effectiveFrom) settings.effectiveFrom = new Date(effectiveFrom);
     await settings.save();
+
+    logAdminAction({
+      actor: req.userId,
+      action: "SETTINGS_UPDATED",
+      metadata: { before, after: req.body },
+      ip: req.ip,
+    });
+
     return res.json(settings);
   } catch (e) {
     console.log(e);
@@ -194,9 +230,7 @@ export const listPayouts = async (req: Request, res: Response) => {
 
     // Payout formula (fixed): 60% of 5 GHS per order + 60% of MM fees
     // We intentionally ignore any configured delivery/service fees here per new rule
-    const deliveryPct = 0.60;
-    const perOrderBaseFee = 5;
-    const mmSharePct = 0.60;
+    const { DELIVERY_SHARE_PCT: deliveryPct, PER_ORDER_BASE_FEE: perOrderBaseFee, MM_SHARE_PCT: mmSharePct } = PAYOUT_CONFIG;
 
     // Aggregate orders within range grouped by deliveryPersonnel
     const pipeline: any[] = [
@@ -308,10 +342,25 @@ export const togglePayoutPaid = async (req: Request, res: Response) => {
     const { payoutId } = req.params as any;
     const payout = await Payout.findById(payoutId);
     if (!payout) return res.status(404).json({ message: "payout not found" });
+    const wasPaid = payout.isPaid;
     payout.isPaid = !payout.isPaid;
     payout.paidAt = payout.isPaid ? new Date() : undefined;
     await payout.save();
     await payout.populate("deliveryPersonnel");
+
+    logAdminAction({
+      actor: req.userId,
+      action: payout.isPaid ? "PAYOUT_MARKED_PAID" : "PAYOUT_MARKED_UNPAID",
+      targetModel: "Payout",
+      targetId: payoutId,
+      metadata: {
+        deliveryPersonnel: (payout.deliveryPersonnel as any)?._id?.toString(),
+        amountDue: (payout as any).amountDue,
+        wasPaid,
+      },
+      ip: req.ip,
+    });
+
     return res.json(payout);
   } catch (e) {
     console.log(e);

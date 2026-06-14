@@ -42,5 +42,11 @@ orderSchema.pre("save", function(next) {
   next();
 });
 
+// Compound indexes for the most common query patterns
+orderSchema.index({ user: 1, createdAt: -1 });
+orderSchema.index({ restaurant: 1, status: 1 });
+orderSchema.index({ deliveryPersonnel: 1, status: 1 });
+orderSchema.index({ status: 1, updatedAt: -1 });
+
 const Order = mongoose.model("Order", orderSchema);
 export default Order;

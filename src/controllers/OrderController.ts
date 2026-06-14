@@ -5,6 +5,7 @@ import User from "../models/user";
 import Order from "../models/order";
 import { sendNewOrderNotifications, sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import { calculateDeliveryFee } from "../utils/deliveryFees";
+import { canDeliveryTransition, isValidStatus } from "../utils/orderStatus";
 
 const getMyorders = async (req: Request, res: Response) => {
   try {
@@ -104,36 +105,49 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Restaurant not found" });
     }
 
-    // Calculate expected delivery fee based on restaurant area
-    const expectedDeliveryFee = calculateDeliveryFee(restaurant.areaName);
-    const clientDeliveryFee = (req.body as any).deliveryFee;
+    // Validate cart items against restaurant's authoritative menu and calculate total server-side
+    const menuItemMap = new Map(
+      restaurant.menuItems.map((item) => [item._id.toString(), item])
+    );
 
-    // Use client-provided fee or calculate it
-    let deliveryFee = expectedDeliveryFee;
-
-    if (clientDeliveryFee !== undefined) {
-      // Validate that client sent correct fee (with tolerance for floating point)
-      if (Math.abs(clientDeliveryFee - expectedDeliveryFee) > 0.01) {
-        console.warn(
-          `⚠️ Delivery fee mismatch for ${restaurant.restaurantName} (${restaurant.areaName}). ` +
-          `Expected: ₵${expectedDeliveryFee}, Received: ₵${clientDeliveryFee}. Using expected fee.`
-        );
-      } else {
-        deliveryFee = clientDeliveryFee;
+    for (const cartItem of checkoutSessionRequest.cartItems) {
+      if (!menuItemMap.has(cartItem.menuItemId)) {
+        return res.status(400).json({ message: `Menu item not found: ${cartItem.menuItemId}` });
+      }
+      if (cartItem.quantity < 1 || !Number.isInteger(cartItem.quantity)) {
+        return res.status(400).json({ message: "Invalid item quantity" });
       }
     }
 
-    console.log(`📦 Delivery fee for ${restaurant.areaName}: ₵${deliveryFee}`);
+    // Total is calculated from server prices — client-submitted prices are ignored
+    const calculatedTotal = checkoutSessionRequest.cartItems.reduce((sum, item) => {
+      const menuItem = menuItemMap.get(item.menuItemId)!;
+      return sum + (menuItem.price ?? 0) * item.quantity;
+    }, 0);
+
+    // Delivery fee is always calculated server-side
+    const deliveryFee = calculateDeliveryFee(restaurant.areaName);
+
+    // Build cart with authoritative server-side names and prices
+    const sanitizedCartItems = checkoutSessionRequest.cartItems.map((item) => {
+      const menuItem = menuItemMap.get(item.menuItemId)!;
+      return {
+        menuItemId: item.menuItemId,
+        name: menuItem.name ?? item.name,
+        quantity: item.quantity,
+        price: menuItem.price ?? 0,
+      };
+    });
 
     const newOrder = new Order({
       restaurant: restaurant,
       user: req.userId,
       status: "pending",
       deliveryDetails: checkoutSessionRequest.deliveryDetails,
-      totalAmount: checkoutSessionRequest.totalAmount,
-      deliveryFee: deliveryFee,
-      serviceFee: (req.body as any).serviceFee || 0,
-      cartItems: checkoutSessionRequest.cartItems,
+      totalAmount: calculatedTotal,
+      deliveryFee,
+      serviceFee: 0, // calculated by backend only — not accepted from client
+      cartItems: sanitizedCartItems,
       createdAt: new Date(),
     });
 
@@ -146,9 +160,10 @@ const createCheckoutSession = async (req: Request, res: Response) => {
 
       // First try to find delivery personnel in same area
       if (area) {
+        const escapedArea = area.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         deliveryUser = await User.findOne({
           role: "delivery",
-          areaName: new RegExp(area, "i"),
+          areaName: new RegExp(escapedArea, "i"),
         });
       }
 
@@ -176,13 +191,10 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       console.log("❌ Auto-assign failed", autoErr);
     }
 
-    // Send push notifications for new order
-    try {
-      await sendNewOrderNotifications(newOrder, restaurant);
-      console.log("✅ New order notifications sent successfully");
-    } catch (e) {
-      console.error("❌ Failed to send new order notifications", e);
-    }
+    // Send push notifications without blocking the response
+    sendNewOrderNotifications(newOrder, restaurant).catch((e) =>
+      console.error("❌ Failed to send new order notifications", e)
+    );
 
     return res.status(201).json(newOrder);
   } catch (error: any) {
@@ -214,13 +226,9 @@ const updateOrderStatusByShop = async (req: Request, res: Response) => {
 
     console.log(`✅ Order ${orderId} status updated: ${oldStatus} → ${status}`);
 
-    // Send status update notifications
-    try {
-      await sendStatusUpdateNotifications(order, oldStatus, "restaurant_order");
-      console.log("✅ Status update notifications sent successfully");
-    } catch (e) {
-      console.error("❌ Failed to send status update notifications", e);
-    }
+    sendStatusUpdateNotifications(order, oldStatus, "restaurant_order").catch((e) =>
+      console.error("❌ Failed to send status update notifications", e)
+    );
 
     return res.json(order);
   } catch (err) {
@@ -241,23 +249,17 @@ const updateOrderStatusByDelivery = async (req: Request, res: Response) => {
       .populate("user");
     if (!order) return res.sendStatus(404);
 
-    // Delivery personnel can update to ANY status in the order flow
-    // This allows them to move the order forward even if shop owners forget
-    const allValidStatuses = [
-      "pending",
-      "preparing",
-      "readyForPickup", // Shop owner statuses
-      "seen",
-      "outForDelivery",
-      "paid",
-      "delivered", // Delivery personnel statuses
-    ];
-
-    if (!allValidStatuses.includes(status)) {
+    if (!isValidStatus(status)) {
       return res.status(400).json({ message: "Invalid order status" });
     }
 
-    const oldStatus = order.status || "unknown";
+    const oldStatus = order.status || "pending";
+
+    if (!canDeliveryTransition(oldStatus, status)) {
+      return res.status(400).json({
+        message: `Cannot move order from "${oldStatus}" to "${status}"`,
+      });
+    }
 
     // Update the order status
     order.status = status as any;
@@ -274,13 +276,9 @@ const updateOrderStatusByDelivery = async (req: Request, res: Response) => {
       console.log(`💰 Paid amount: ${paidAmount}`);
     }
 
-    // Send status update notifications
-    try {
-      await sendStatusUpdateNotifications(order, oldStatus, "restaurant_order");
-      console.log("✅ Status update notifications sent successfully");
-    } catch (e) {
-      console.error("❌ Failed to send status update notifications", e);
-    }
+    sendStatusUpdateNotifications(order, oldStatus, "restaurant_order").catch((e) =>
+      console.error("❌ Failed to send status update notifications", e)
+    );
 
     return res.json(order);
   } catch (err) {

@@ -3,6 +3,7 @@ import { Request, Response } from "express";
 import Restaurant from "../models/restaurant";
 import mongoose from "mongoose";
 import Order from "../models/order";
+import { canShopTransition, isValidStatus } from "../utils/orderStatus";
 
 
 const getMyRestaurant = async (req: Request, res: Response) => {
@@ -119,35 +120,15 @@ const updateOrderStatus = async (req: Request, res: Response) => {
           return res.status(403).json({ message: "Unauthorized" });
       }
       
-      // Define allowed statuses for shop owners
-      const SHOP_OWNER_STATUSES = ["received", "preparing", "readyForPickup"];
-      
-      if (!SHOP_OWNER_STATUSES.includes(status)) {
-          return res.status(400).json({ 
-              message: "Invalid status. Shop owners can only update to: received, preparing, or readyForPickup" 
-          });
+      if (!isValidStatus(status)) {
+          return res.status(400).json({ message: `Invalid status value: ${status}` });
       }
-      
-      // Check valid transition
-      const VALID_TRANSITIONS: Record<string, string[]> = {
-          pending: ["received"],
-          placed: ["received"],
-          received: ["preparing"],
-          preparing: ["readyForPickup"],
-          // Shop owners cannot change these statuses
-          readyForPickup: [],
-          seen: [],
-          outForDelivery: [],
-          delivered: [],
-          paid: []
-      };
-      
+
       const currentStatus = order.status || "pending";
-      const allowedTransitions = VALID_TRANSITIONS[currentStatus] || [];
-      
-      if (!allowedTransitions.includes(status)) {
-          return res.status(400).json({ 
-              message: `Cannot change status from ${currentStatus} to ${status}` 
+
+      if (!canShopTransition(currentStatus, status)) {
+          return res.status(400).json({
+              message: `Cannot move order from "${currentStatus}" to "${status}"`,
           });
       }
 

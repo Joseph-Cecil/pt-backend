@@ -5,7 +5,8 @@ import User from "../models/user";
 import Settings from "../models/settings";
 import StaticOrder from "../models/staticOrder";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
-import DeliveryPayout from "../models/deliveryPayout"; // New model to track payouts
+import DeliveryPayout from "../models/deliveryPayout";
+import { PAYOUT_CONFIG } from "../config/payoutConfig";
 
 export const getMyAssignedOrders = async (req: Request, res: Response) => {
   try {
@@ -54,7 +55,11 @@ export const listDeliveryPersonnel = async (req: Request, res: Response) => {
   try {
     const { areaName } = req.query as { areaName?: string };
     const query: any = { role: "delivery" };
-    if (areaName) query.areaName = new RegExp(areaName, "i");
+    if (areaName) {
+      // Escape user input before use in regex to prevent ReDoS attacks
+      const escaped = areaName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      query.areaName = new RegExp(escaped, "i");
+    }
     const deliveryUsers = await User.find(query).select("_id name areaName");
     return res.json(deliveryUsers);
   } catch (err) {
@@ -84,9 +89,7 @@ export const getMyWeeklyPayout = async (req: Request, res: Response) => {
     const { start, end } = getCurrentWeekRange();
 
     // Fixed formula: 60% of 5 GHS per order + 60% of mobile money fee
-    const deliveryPct = 0.60;
-    const perOrderBaseFee = 5;
-    const mmSharePct = 0.60;
+    const { DELIVERY_SHARE_PCT: deliveryPct, PER_ORDER_BASE_FEE: perOrderBaseFee, MM_SHARE_PCT: mmSharePct } = PAYOUT_CONFIG;
     const ObjectId = mongoose.Types.ObjectId;
 
     // 1. Regular shop orders delivery fee earnings

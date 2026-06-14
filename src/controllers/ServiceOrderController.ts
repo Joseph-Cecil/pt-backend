@@ -10,11 +10,9 @@ import { v2 as cloudinary } from "cloudinary";
 
 const ADMIN_EMAIL =
   process.env.ADMIN_ALERT_EMAIL ||
-  process.env.TEST_EMAIL ||
   process.env.FROM_EMAIL ||
   "support@agodeliver.com";
 
-const ADMIN_API_KEY = process.env.ADMIN_API_KEY;
 const GAS_DELIVERY_FEE = Number(process.env.GAS_DELIVERY_FEE ?? 10);
 const WELLNESS_DELIVERY_FEE = Number(process.env.WELLNESS_DELIVERY_FEE ?? 15);
 
@@ -82,17 +80,6 @@ const productSchema = z.object({
 
 const buildValidationError = (error: z.ZodError) => {
   return error.errors.map((err) => err.message).join(", ");
-};
-
-const isAdminRequest = (req: Request) => {
-  if (!ADMIN_API_KEY) {
-    // If no API key configured, allow access (useful for development)
-    return true;
-  }
-  const headerKey =
-    (req.headers["x-admin-key"] as string) ||
-    (req.headers["x-admin-secret"] as string);
-  return headerKey === ADMIN_API_KEY;
 };
 
 const sendServiceAlert = async ({
@@ -319,8 +306,6 @@ export const getProducts = async (req: Request, res: Response) => {
     const filters: Record<string, unknown> = {};
     if (!includeInactive) {
       filters.isActive = true;
-    } else if (!isAdminRequest(req)) {
-      return res.status(401).json({ message: "Unauthorized" });
     }
 
     if (category && category !== "all") {
@@ -337,10 +322,6 @@ export const getProducts = async (req: Request, res: Response) => {
 
 export const createProduct = async (req: Request, res: Response) => {
   try {
-    if (!isAdminRequest(req)) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-
     const parsed = productSchema.safeParse(req.body);
     if (!parsed.success) {
       return res
@@ -425,10 +406,6 @@ export const getTrackingInfo = async (req: Request, res: Response) => {
 
 export const getAdminAnalytics = async (req: Request, res: Response) => {
   try {
-    if (!isAdminRequest(req)) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-
     const [bestSellingProducts, gasStats, wellnessStats, customRequests] =
       await Promise.all([
         WellnessOrder.aggregate([

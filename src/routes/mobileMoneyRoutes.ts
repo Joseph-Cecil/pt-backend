@@ -1,21 +1,22 @@
 import express from "express";
-import { authenticate } from "../middleware/auth";
+import { authenticate, authorize } from "../middleware/auth";
 import MobileMoneyController from "../controllers/MobileMoneyController";
+import { validateBody, mobileMoneyCreateSchema, mobileMoneyStatusSchema } from "../middleware/validation";
 
 const router = express.Router();
 
 // customer
-router.post("/create", authenticate, MobileMoneyController.createRequest);
+router.post("/create", authenticate, authorize("customer"), validateBody(mobileMoneyCreateSchema), MobileMoneyController.createRequest);
 router.get("/mine", authenticate, MobileMoneyController.listMine);
 router.get("/track/:phone", MobileMoneyController.trackByPhone);
 
 // delivery
-router.get("/assigned", authenticate, MobileMoneyController.listAssignedToMe);
+router.get("/assigned", authenticate, authorize("delivery", "superadmin"), MobileMoneyController.listAssignedToMe);
+router.post("/status", authenticate, authorize("delivery", "superadmin"), validateBody(mobileMoneyStatusSchema), MobileMoneyController.updateStatus);
 
-// admin
-router.get("/all", authenticate, MobileMoneyController.listAll);
-router.post("/reassign", authenticate, MobileMoneyController.reassign);
-router.post("/status", authenticate, MobileMoneyController.updateStatus);
+// admin only
+router.get("/all", authenticate, authorize("superadmin"), MobileMoneyController.listAll);
+router.post("/reassign", authenticate, authorize("superadmin"), MobileMoneyController.reassign);
 
 export default router;
 

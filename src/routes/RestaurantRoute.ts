@@ -6,6 +6,7 @@ import { authenticate, authorize } from "../middleware/auth";
 const router = express.Router();
 
 // Specific routes first
+router.get("/search", RestaurantController.searchDirectory);
 router.get(
     "/search/:areaName",
     param("areaName")

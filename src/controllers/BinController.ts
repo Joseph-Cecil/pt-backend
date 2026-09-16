@@ -1,0 +1,317 @@
+import { Request, Response } from "express";
+import { z } from "zod";
+import BinRequest, { BIN_STATUSES } from "../models/binRequest";
+import BinCollectorPartner from "../models/binCollectorPartner";
+import User from "../models/user";
+import { quoteBinFeeGhs } from "../config/binFees";
+import { generateTrackingId } from "../utils/tracking";
+import { toE164Gh } from "../utils/phone";
+import {
+  findPartnerForArea,
+  notifyBinCollector,
+  pickTrainedBinCollector,
+} from "../services/binCollector";
+
+const createSchema = z.object({
+  phoneNumber: z.string().min(7).max(20),
+  customerName: z.string().max(80).optional(),
+  areaName: z.string().min(2).max(80),
+  landmark: z.string().min(2).max(200),
+  gatePhotoUrl: z.string().url().optional().nullable(),
+  loadType: z.enum(["bags", "full_skip"]),
+  bagCount: z.coerce.number().int().min(1).max(20).optional(),
+  preferredWindow: z
+    .enum(["morning", "afternoon", "evening", "missed_us"])
+    .optional(),
+  notes: z.string().max(500).optional(),
+  channel: z.enum(["app", "whatsapp", "handler"]).optional(),
+});
+
+export const quoteBinFee = async (req: Request, res: Response) => {
+  const loadType = req.query.loadType === "full_skip" ? "full_skip" : "bags";
+  const bagCount = Number(req.query.bagCount) || 1;
+  const window = String(req.query.window || "morning") as any;
+  const feeGhs = quoteBinFeeGhs({
+    loadType,
+    bagCount,
+    window: ["morning", "afternoon", "evening", "missed_us"].includes(window)
+      ? window
+      : "morning",
+  });
+  return res.json({ feeGhs, loadType, bagCount, window });
+};
+
+export const createBinRequest = async (req: Request, res: Response) => {
+  try {
+    const parsed = createSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        message: parsed.error.issues[0]?.message || "Invalid bin request",
+      });
+    }
+    const data = parsed.data;
+    if (data.loadType === "bags" && !data.bagCount) {
+      return res.status(400).json({ message: "How many bags?" });
+    }
+
+    const feeGhs = quoteBinFeeGhs({
+      loadType: data.loadType,
+      bagCount: data.bagCount,
+      window: data.preferredWindow || "morning",
+    });
+
+    const localPhone =
+      toE164Gh(data.phoneNumber)?.replace(/^\+233/, "0") || data.phoneNumber;
+
+    const bin = await BinRequest.create({
+      user: (req as any).userId || null,
+      phoneNumber: localPhone,
+      customerName: data.customerName || "",
+      areaName: data.areaName.trim(),
+      landmark: data.landmark.trim(),
+      gatePhotoUrl: data.gatePhotoUrl || null,
+      loadType: data.loadType,
+      bagCount: data.loadType === "full_skip" ? 1 : data.bagCount || 1,
+      preferredWindow: data.preferredWindow || "morning",
+      notes: data.notes || "",
+      feeGhs,
+      status: "pending",
+      statusHistory: [{ status: "pending", changedAt: new Date() }],
+      trackingId: generateTrackingId("BIN"),
+      channel: data.channel || "app",
+    });
+
+    const trained = await pickTrainedBinCollector(bin.areaName);
+    if (trained) {
+      bin.collectorUser = trained._id;
+      bin.status = "assigned";
+      bin.statusHistory.push({
+        status: "assigned",
+        changedAt: new Date(),
+        note: "Auto-assigned trained collector",
+      });
+      await bin.save();
+    } else {
+      const partner = await findPartnerForArea(bin.areaName);
+      if (partner) {
+        bin.collectorPartner = partner._id;
+        await bin.save();
+      }
+    }
+
+    await notifyBinCollector(bin);
+
+    return res.status(201).json(bin);
+  } catch (err: any) {
+    console.error("createBinRequest", err);
+    return res.status(500).json({ message: err.message || "Failed to create bin request" });
+  }
+};
+
+export const trackBinByCode = async (req: Request, res: Response) => {
+  try {
+    const trackingId = String(req.params.trackingId || req.query.trackingId || "").trim();
+    if (!trackingId) return res.status(400).json({ message: "Tracking code required" });
+    const bin = await BinRequest.findOne({ trackingId })
+      .populate("collectorUser", "name phoneNumber whatsappNumber")
+      .lean();
+    if (!bin) return res.status(404).json({ message: "Bin request not found" });
+    return res.json(bin);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to track" });
+  }
+};
+
+export const listMyBinRequests = async (req: Request, res: Response) => {
+  try {
+    const list = await BinRequest.find({ user: (req as any).userId })
+      .sort({ createdAt: -1 })
+      .limit(50);
+    return res.json({ requests: list });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to list" });
+  }
+};
+
+/** Handler / admin: open bin jobs. */
+export const listBinRequests = async (req: Request, res: Response) => {
+  try {
+    const status = typeof req.query.status === "string" ? req.query.status : undefined;
+    const filter: Record<string, unknown> = {};
+    if (status && (BIN_STATUSES as readonly string[]).includes(status)) {
+      filter.status = status;
+    } else {
+      filter.status = { $in: ["pending", "assigned", "enroute"] };
+    }
+    const list = await BinRequest.find(filter)
+      .populate("collectorUser", "name phoneNumber isBinCollector isOnline")
+      .populate("collectorPartner", "name whatsappNumber")
+      .sort({ createdAt: -1 })
+      .limit(80);
+    return res.json({ requests: list });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to list bins" });
+  }
+};
+
+export const assignBinCollector = async (req: Request, res: Response) => {
+  try {
+    const { collectorUserId, partnerId } = req.body as {
+      collectorUserId?: string;
+      partnerId?: string;
+    };
+    const bin = await BinRequest.findById(req.params.id);
+    if (!bin) return res.status(404).json({ message: "Not found" });
+
+    if (collectorUserId) {
+      const collector = await User.findOne({
+        _id: collectorUserId,
+        role: "delivery",
+        isBinCollector: true,
+      });
+      if (!collector) {
+        return res.status(400).json({
+          message: "Collector must be a delivery user marked isBinCollector",
+        });
+      }
+      bin.collectorUser = collector._id;
+      bin.collectorPartner = null;
+    } else if (partnerId) {
+      const partner = await BinCollectorPartner.findOne({
+        _id: partnerId,
+        active: true,
+      });
+      if (!partner) return res.status(400).json({ message: "Invalid partner" });
+      bin.collectorPartner = partner._id;
+      bin.collectorUser = null;
+    } else {
+      return res.status(400).json({ message: "Provide collectorUserId or partnerId" });
+    }
+
+    if (bin.status === "pending") {
+      bin.status = "assigned";
+      bin.statusHistory.push({
+        status: "assigned",
+        changedAt: new Date(),
+        note: "Handler assigned",
+      });
+    }
+    await bin.save();
+    await notifyBinCollector(bin);
+    return res.json(bin);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to assign" });
+  }
+};
+
+export const updateBinStatus = async (req: Request, res: Response) => {
+  try {
+    const status = String(req.body.status || "");
+    if (!(BIN_STATUSES as readonly string[]).includes(status)) {
+      return res.status(400).json({ message: "Invalid status" });
+    }
+    const bin = await BinRequest.findById(req.params.id);
+    if (!bin) return res.status(404).json({ message: "Not found" });
+
+    const role = (req as any).role as string;
+    const userId = (req as any).userId as string;
+    if (role === "delivery") {
+      const me = await User.findById(userId);
+      if (!me?.get("isBinCollector")) {
+        return res.status(403).json({ message: "Only trained bin collectors" });
+      }
+      if (bin.collectorUser && String(bin.collectorUser) !== String(userId)) {
+        return res.status(403).json({ message: "Not your bin job" });
+      }
+    }
+
+    bin.status = status;
+    bin.statusHistory.push({
+      status,
+      changedAt: new Date(),
+      note: typeof req.body.note === "string" ? req.body.note : undefined,
+    });
+    await bin.save();
+    return res.json(bin);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to update" });
+  }
+};
+
+export const listBinPartners = async (_req: Request, res: Response) => {
+  try {
+    const partners = await BinCollectorPartner.find().sort({ name: 1 });
+    return res.json({ partners });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed" });
+  }
+};
+
+export const upsertBinPartner = async (req: Request, res: Response) => {
+  try {
+    const schema = z.object({
+      name: z.string().min(2).max(80),
+      whatsappNumber: z.string().min(7).max(20),
+      areas: z.array(z.string()).optional(),
+      active: z.boolean().optional(),
+      notes: z.string().max(300).optional(),
+      userId: z.string().optional().nullable(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: "Invalid partner" });
+    }
+    const e164 = toE164Gh(parsed.data.whatsappNumber);
+    if (!e164) {
+      return res.status(400).json({ message: "Enter a Ghana WhatsApp number" });
+    }
+
+    if (req.params.id) {
+      const partner = await BinCollectorPartner.findByIdAndUpdate(
+        req.params.id,
+        {
+          ...parsed.data,
+          whatsappNumber: e164,
+        },
+        { new: true }
+      );
+      if (!partner) return res.status(404).json({ message: "Not found" });
+      return res.json(partner);
+    }
+
+    const partner = await BinCollectorPartner.create({
+      ...parsed.data,
+      whatsappNumber: e164,
+      areas: parsed.data.areas || [],
+      active: parsed.data.active !== false,
+    });
+    return res.status(201).json(partner);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to save partner" });
+  }
+};
+
+/** Collector inbox — trained riders only. */
+export const listCollectorBinJobs = async (req: Request, res: Response) => {
+  try {
+    const me = await User.findById((req as any).userId);
+    if (!me?.get("isBinCollector")) {
+      return res.status(403).json({ message: "Not a bin collector" });
+    }
+    const jobs = await BinRequest.find({
+      collectorUser: me._id,
+      status: { $in: ["assigned", "enroute"] },
+    }).sort({ updatedAt: -1 });
+    return res.json({ requests: jobs });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed" });
+  }
+};

@@ -34,12 +34,44 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });
 
+export const forgotPasswordSchema = z.object({
+  email: z.string().email("Invalid email address"),
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().min(1, "Reset token is required"),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .regex(/\d/, "Password must contain at least one number"),
+});
+
+export const otpSendSchema = z.object({
+  whatsappNumber: z.string().min(7).max(20),
+  channel: z.enum(["whatsapp", "sms"]).optional(),
+});
+
+export const otpVerifySchema = z.object({
+  whatsappNumber: z.string().min(7).max(20),
+  code: z.string().regex(/^\d{6}$/, "Enter the six-digit code"),
+  homeAreaId: z.string().min(1).max(64).optional(),
+  referralCode: z.string().min(2).max(32).optional(),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Current password is required"),
+  newPassword: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .regex(/\d/, "Password must contain at least one number"),
+});
+
 export const mobileMoneyCreateSchema = z.object({
   type: z.enum(["deposit", "withdraw", "cashout", "cashin"], {
     errorMap: () => ({ message: "type must be deposit, withdraw, cashout, or cashin" }),
   }),
-  network: z.enum(["MTN", "Vodafone", "AirtelTigo", "Other"], {
-    errorMap: () => ({ message: "network must be MTN, Vodafone, AirtelTigo, or Other" }),
+  network: z.enum(["MTN", "Telecel", "AT", "Vodafone", "AirtelTigo", "Other"], {
+    errorMap: () => ({ message: "network must be MTN, Telecel, or AT" }),
   }),
   amount: z
     .number({ invalid_type_error: "amount must be a number" })
@@ -67,6 +99,29 @@ export const rateOrderSchema = z.object({
     .min(1, "Rating must be at least 1")
     .max(5, "Rating must be at most 5"),
   comment: z.string().max(1000).optional(),
+  riderScore: z
+    .number({ invalid_type_error: "riderScore must be a number" })
+    .int("Rider score must be a whole number")
+    .min(1)
+    .max(5)
+    .optional(),
+  riderComment: z.string().max(1000).optional(),
+});
+
+// Handler + delivery personnel creation. These endpoints mint real accounts
+// with a caller-supplied password, and had no validation at all — an omitted
+// password reached bcrypt.hash(undefined) and surfaced as a 500.
+export const createStaffSchema = z.object({
+  name: z.string().min(1, "Name is required").max(100),
+  email: z.string().email("Invalid email address"),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .regex(/\d/, "Password must contain at least one number"),
+  phoneNumber: z.string().min(7, "Invalid phone number").max(20),
+  areaName: z.string().max(100).optional(),
+  streetName: z.string().max(200).optional(),
+  houseNumber: z.string().max(50).optional(),
 });
 
 // ─── Legacy express-validator validators (kept for existing routes) ───────────
@@ -84,14 +139,16 @@ const handleValidationErrors = (
 };
 
 export const validateMyUserRequest = [
-  body("name").isString().notEmpty().withMessage("Name must be a string"),
+  body("name").optional().isString().notEmpty().withMessage("Name must be a string"),
   body("phoneNumber")
-    .isNumeric()
+    .optional()
+    .isString()
     .notEmpty()
-    .withMessage("Phone Number must be a Number"),
-  body("areaName").isString(),
-  body("streetName").isString(),
-  body("houseNumber").isString(),
+    .withMessage("Phone Number must be a string"),
+  body("areaName").optional().isString(),
+  body("streetName").optional().isString(),
+  body("houseNumber").optional().isString(),
+  body("homeAreaId").optional().isString().notEmpty(),
   handleValidationErrors,
 ];
 

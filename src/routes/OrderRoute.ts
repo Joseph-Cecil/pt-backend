@@ -14,11 +14,18 @@ router.post(
   OrderController.createCheckoutSession
 );
 
-router.patch(
-  "/:orderId/status/shop",
+router.get(
+  "/:orderId/cancellation-quote",
   authenticate,
-  authorize("shop_owner", "superadmin"),
-  OrderController.updateOrderStatusByShop
+  authorize("customer", "shop_owner", "superadmin"),
+  OrderController.getCancellationQuote
+);
+
+router.post(
+  "/:orderId/cancel",
+  authenticate,
+  authorize("customer", "superadmin"),
+  OrderController.cancelOrder
 );
 
 router.post(

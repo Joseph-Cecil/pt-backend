@@ -1,10 +1,11 @@
 import { Request, Response } from "express";
+import bcrypt from "bcryptjs";
 import User from "../models/user";
 import Order from "../models/order";
 import StaticOrder from "../models/staticOrder";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
-import DeliveryPayout from "../models/deliveryPayout";
 import Settings from "../models/settings";
+import { PAYOUT_CONFIG } from "../config/payoutConfig";
 
 // Get handler's delivery personnel
 export const getMyDeliveryPersonnel = async (req: Request, res: Response) => {
@@ -32,7 +33,7 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
     const deliveryPersonnel = await User.find({ 
       role: "delivery", 
       handlerId: handlerId 
-    }).select("_id");
+    }).select("_id name email phoneNumber areaName");
 
     const deliveryPersonnelIds = deliveryPersonnel.map(dp => dp._id);
 
@@ -57,16 +58,18 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
         startDate = new Date(0); // All time
     }
 
-    // Get orders from delivery personnel
+    // Get orders from delivery personnel — paid/delivered only (findings).
     const orders = await Order.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
-      createdAt: { $gte: startDate }
+      status: { $in: ["paid", "delivered"] },
+      updatedAt: { $gte: startDate },
     }).populate("restaurant");
 
     // Get static orders
     const staticOrders = await StaticOrder.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
-      createdAt: { $gte: startDate }
+      status: { $in: ["paid", "delivered"] },
+      updatedAt: { $gte: startDate },
     });
 
     // Get mobile money requests
@@ -83,26 +86,41 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
     const totalStaticOrders = staticOrders.length;
     const totalMobileMoneyRequests = mobileMoneyRequests.length;
 
-    // Calculate delivery personnel earnings
-    const deliveryFeePercentage = settings?.deliveryFeePercentage || 60;
-    const serviceFeePercentage = settings?.serviceFeePercentage || 60;
-    const mobileMoneyFeeSharePercentage = settings?.mobileMoneyFeeSharePercentage || 60;
+    // Rider earnings = 60% of actual delivery fees (+ tips 100% rider) and MoMo fees.
+    // Order goods value belongs to the shop, not the delivery chain.
+    const { DELIVERY_SHARE_PCT, MM_SHARE_PCT } = PAYOUT_CONFIG;
+    const mobileMoneyFeeSharePercentage = settings?.mobileMoneyFeeSharePercentage ?? MM_SHARE_PCT * 100;
+    const mmShare = mobileMoneyFeeSharePercentage / 100;
 
-    const deliveryPersonnelEarnings = orders.reduce((sum, order) => {
-      const totalAmount = order.totalAmount || 0;
-      const deliveryFee = (totalAmount * deliveryFeePercentage) / 100;
-      const serviceFee = (totalAmount * serviceFeePercentage) / 100;
-      return sum + deliveryFee + serviceFee;
-    }, 0);
+    const completedMobileMoney = mobileMoneyRequests.filter(
+      (r) => r.status === "completed"
+    );
 
-    const mobileMoneyEarnings = mobileMoneyRequests.reduce((sum, request) => {
-      return sum + ((request.fee * mobileMoneyFeeSharePercentage) / 100);
-    }, 0);
+    const shopDeliveryFees = orders.reduce(
+      (sum, order) => sum + (Number((order as any).deliveryFee) || 0),
+      0
+    );
+    const shopTips = orders.reduce(
+      (sum, order) => sum + (Number((order as any).tipGhs) || 0),
+      0
+    );
+    const staticDeliveryFees = staticOrders.reduce(
+      (sum, order) =>
+        sum +
+        (Number((order as any).quote?.deliveryFeeGhs) ||
+          PAYOUT_CONFIG.PER_ORDER_BASE_FEE),
+      0
+    );
+    const totalDeliveryFees = shopDeliveryFees + staticDeliveryFees;
+    const totalMomoFees = completedMobileMoney.reduce(
+      (sum, r) => sum + (r.fee || 0),
+      0
+    );
 
-    const totalDeliveryPersonnelEarnings = deliveryPersonnelEarnings + mobileMoneyEarnings;
-
-    // Calculate handler earnings (remaining percentage)
-    const handlerEarnings = totalSales - totalDeliveryPersonnelEarnings;
+    const totalDeliveryPersonnelEarnings =
+      totalDeliveryFees * DELIVERY_SHARE_PCT + shopTips + totalMomoFees * mmShare;
+    const handlerEarnings =
+      totalDeliveryFees * (1 - DELIVERY_SHARE_PCT) + totalMomoFees * (1 - mmShare);
 
     // Get individual delivery personnel performance
     const personnelPerformance = await Promise.all(
@@ -118,14 +136,27 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
         );
 
         const personSales = personOrders.reduce((sum, order) => sum + (order.totalAmount || 0), 0);
-        const personEarnings = personOrders.reduce((sum, order) => {
-          const totalAmount = order.totalAmount || 0;
-          const deliveryFee = (totalAmount * deliveryFeePercentage) / 100;
-          const serviceFee = (totalAmount * serviceFeePercentage) / 100;
-          return sum + deliveryFee + serviceFee;
-        }, 0) + personMobileMoneyRequests.reduce((sum, request) => {
-          return sum + ((request.fee * mobileMoneyFeeSharePercentage) / 100);
-        }, 0);
+        const personMomoFees = personMobileMoneyRequests
+          .filter((r) => r.status === "completed")
+          .reduce((sum, r) => sum + (r.fee || 0), 0);
+        const personShopFees = personOrders.reduce(
+          (sum, order) => sum + (Number((order as any).deliveryFee) || 0),
+          0
+        );
+        const personTips = personOrders.reduce(
+          (sum, order) => sum + (Number((order as any).tipGhs) || 0),
+          0
+        );
+        const personStaticFees = personStaticOrders.reduce(
+          (sum, order) =>
+            sum +
+            (Number((order as any).quote?.deliveryFeeGhs) ||
+              PAYOUT_CONFIG.PER_ORDER_BASE_FEE),
+          0
+        );
+        const personDeliveryFees = personShopFees + personStaticFees;
+        const personEarnings =
+          personDeliveryFees * DELIVERY_SHARE_PCT + personTips + personMomoFees * mmShare;
 
         return {
           _id: person._id,
@@ -171,8 +202,6 @@ export const createDeliveryPersonnel = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "User with this email already exists" });
     }
 
-    // Create new delivery personnel
-    const bcrypt = require("bcryptjs");
     const passwordHash = await bcrypt.hash(password, 10);
 
     const newDeliveryPersonnel = new User({
@@ -184,7 +213,9 @@ export const createDeliveryPersonnel = async (req: Request, res: Response) => {
       houseNumber,
       passwordHash,
       role: "delivery",
-      handlerId: handlerId
+      handlerId: handlerId,
+      onboardingStatus: "documents_pending",
+      isOnline: false,
     });
 
     await newDeliveryPersonnel.save();
@@ -246,7 +277,6 @@ export const createHandler = async (req: Request, res: Response) => {
     }
 
     // Create new handler
-    const bcrypt = require("bcryptjs");
     const passwordHash = await bcrypt.hash(password, 10);
 
     const newHandler = new User({
@@ -307,5 +337,175 @@ export const getHandlerDeliveryPersonnel = async (req: Request, res: Response) =
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: "Failed to fetch delivery personnel" });
+  }
+};
+
+// Superadmin: attach an existing delivery rider to a handler (or detach with
+// handlerId: null). Riders created before handlerId existed on the schema have
+// no link — that association was silently discarded and cannot be recovered, so
+// they have to be re-assigned by hand.
+export const assignPersonnelToHandler = async (req: Request, res: Response) => {
+  try {
+    const { personnelId } = req.params;
+    const { handlerId } = req.body as { handlerId: string | null };
+
+    const personnel = await User.findOne({ _id: personnelId, role: "delivery" });
+    if (!personnel) {
+      return res.status(404).json({ message: "Delivery personnel not found" });
+    }
+
+    if (handlerId) {
+      const handler = await User.findOne({ _id: handlerId, role: "handler" });
+      if (!handler) {
+        return res.status(400).json({ message: "Handler not found" });
+      }
+      personnel.set("handlerId", handler._id);
+    } else {
+      personnel.set("handlerId", null);
+    }
+
+    await personnel.save();
+
+    return res.json({
+      _id: personnel._id,
+      name: personnel.name,
+      email: personnel.email,
+      handlerId: personnel.get("handlerId"),
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to assign delivery personnel" });
+  }
+};
+
+// Superadmin: delivery riders with no handler yet — the re-linking worklist.
+export const getUnassignedPersonnel = async (_req: Request, res: Response) => {
+  try {
+    const personnel = await User.find({
+      role: "delivery",
+      $or: [{ handlerId: null }, { handlerId: { $exists: false } }],
+    }).select("_id name email phoneNumber areaName createdAt");
+    return res.json(personnel);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to fetch unassigned personnel" });
+  }
+};
+
+/**
+ * Screen 19 + 50 ops board: unassigned/late queue, riders, zone performance, stage splits.
+ */
+export const getOpsBoard = async (req: Request, res: Response) => {
+  try {
+    const handlerId = (req as any).userId;
+    const {
+      computeStageSplits,
+      findLateAndUnassigned,
+      listHandlerRiders,
+      zonePerformance,
+    } = await import("../services/handlerOps");
+
+    const riders = await listHandlerRiders(handlerId);
+    const riderIds = riders.map((r) => String(r._id));
+    const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+    const delivered = await Order.find({
+      deliveryPersonnel: { $in: riderIds },
+      status: { $in: ["paid", "delivered"] },
+      updatedAt: { $gte: since },
+    }).select(
+      "acceptedAt arrivedAtShopAt pickedUpAt arrivedAtCustomerAt deliveredAt deliveryDetails restaurant"
+    );
+
+    const [late, zones] = await Promise.all([
+      findLateAndUnassigned(riderIds),
+      zonePerformance(riderIds, since),
+    ]);
+
+    const stages = computeStageSplits(delivered);
+
+    // Fresh unassigned (not only late) for the Assign queue
+    const unassignedShop = await Order.find({
+      $or: [{ deliveryPersonnel: null }, { deliveryPersonnel: { $exists: false } }],
+      status: { $in: ["readyForPickup", "received", "preparing", "placed"] },
+    })
+      .populate("restaurant", "restaurantName areaName")
+      .sort({ updatedAt: 1 })
+      .limit(30);
+
+    return res.json({
+      riders,
+      unassignedShop,
+      needsEye: late.needsEye,
+      zones,
+      stages,
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to load ops board" });
+  }
+};
+
+/** Handler assigns any job type to one of their riders. */
+export const assignJob = async (req: Request, res: Response) => {
+  try {
+    const handlerId = (req as any).userId;
+    const { kind, orderId, riderId } = req.body as {
+      kind: string;
+      orderId: string;
+      riderId: string;
+    };
+    if (!kind || !orderId || !riderId) {
+      return res.status(400).json({ message: "kind, orderId and riderId required" });
+    }
+
+    const rider = await User.findOne({ _id: riderId, role: "delivery", handlerId });
+    if (!rider) {
+      return res.status(403).json({ message: "Rider is not on your team" });
+    }
+
+    if (kind === "shop") {
+      const order = await Order.findById(orderId);
+      if (!order) return res.status(404).json({ message: "Order not found" });
+      order.deliveryPersonnel = rider._id as any;
+      await order.save();
+      return res.json(order);
+    }
+    if (kind === "static") {
+      const order = await StaticOrder.findById(orderId);
+      if (!order) return res.status(404).json({ message: "Not found" });
+      order.deliveryPersonnel = rider._id as any;
+      await order.save();
+      return res.json(order);
+    }
+    if (kind === "gas") {
+      const GasOrder = (await import("../models/gasOrder")).default;
+      const order = await GasOrder.findById(orderId);
+      if (!order) return res.status(404).json({ message: "Not found" });
+      order.deliveryPersonnel = rider._id as any;
+      await order.save();
+      return res.json(order);
+    }
+    if (kind === "wellness") {
+      const WellnessOrder = (await import("../models/wellnessOrder")).default;
+      const { redactWellnessForList } = await import("../services/wellnessDiscretion");
+      const order = await WellnessOrder.findById(orderId);
+      if (!order) return res.status(404).json({ message: "Not found" });
+      order.deliveryPersonnel = rider._id as any;
+      await order.save();
+      return res.json(redactWellnessForList(order.toObject()));
+    }
+    if (kind === "momo") {
+      const order = await MobileMoneyRequest.findById(orderId);
+      if (!order) return res.status(404).json({ message: "Not found" });
+      (order as any).deliveryPersonnel = rider._id;
+      await order.save();
+      return res.json(order);
+    }
+
+    return res.status(400).json({ message: "Unknown kind" });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to assign" });
   }
 };

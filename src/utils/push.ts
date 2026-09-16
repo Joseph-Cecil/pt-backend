@@ -11,8 +11,12 @@ export interface PushNotificationPayload {
   data?: Record<string, any>;
 }
 
-// Helper function to save notification to database
-const saveNotificationToDatabase = async (
+/**
+ * Persist an in-app notification. Deliberately independent of FCM delivery:
+ * a user with no device token still needs the record to show up in-app, and a
+ * failed push must not cost them the notification.
+ */
+export const saveNotification = async (
   userId: mongoose.Types.ObjectId | string,
   payload: PushNotificationPayload
 ): Promise<void> => {
@@ -64,11 +68,32 @@ const saveNotificationToDatabase = async (
   }
 };
 
-// Send notification to single FCM token
+/**
+ * FCM requires every value in `data` to be a string — a number or boolean makes
+ * messaging.send() throw, and the caller only ever saw it in a console line.
+ */
+const stringifyData = (payload: PushNotificationPayload): Record<string, string> => {
+  const merged: Record<string, any> = {
+    type: payload.type,
+    orderId: payload.orderId || '',
+    timestamp: Date.now().toString(),
+    ...(payload.data || {}),
+  };
+  return Object.fromEntries(
+    Object.entries(merged)
+      .filter(([, v]) => v !== undefined && v !== null)
+      .map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)])
+  );
+};
+
+/**
+ * Deliver a push to one FCM token. Delivery only — persistence is
+ * `saveNotification`, and `notifyUser` does both. Keeping the two apart is what
+ * stops an in-app notification from silently depending on a device token.
+ */
 export const sendPush = async (
   fcmTokenOrSubscription: string | any,
-  payload: PushNotificationPayload,
-  userId?: mongoose.Types.ObjectId | string
+  payload: PushNotificationPayload
 ): Promise<void> => {
   // Handle both FCM tokens (new) and push subscriptions (old/legacy)
   let fcmToken: string | null = null;
@@ -89,23 +114,13 @@ export const sendPush = async (
     return;
   }
 
-  // Save notification to database if userId provided
-  if (userId) {
-    await saveNotificationToDatabase(userId, payload);
-  }
-
   try {
     const message = {
       notification: {
         title: payload.title,
         body: payload.body,
       },
-      data: {
-        type: payload.type,
-        orderId: payload.orderId || '',
-        timestamp: Date.now().toString(),
-        ...payload.data
-      },
+      data: stringifyData(payload),
       token: fcmToken,
       android: {
         priority: 'high' as const,
@@ -184,7 +199,7 @@ export const sendPushToUsers = async (
   // Save notifications to database for all users
   const savePromises = users
     .filter((user: any) => user._id)
-    .map((user: any) => saveNotificationToDatabase(user._id, payload));
+    .map((user: any) => saveNotification(user._id, payload));
 
   await Promise.allSettled(savePromises);
 
@@ -196,12 +211,7 @@ export const sendPushToUsers = async (
         title: payload.title,
         body: payload.body,
       },
-      data: {
-        type: payload.type,
-        orderId: payload.orderId || '',
-        timestamp: Date.now().toString(),
-        ...payload.data
-      },
+      data: stringifyData(payload),
       tokens: fcmTokens,
       android: {
         priority: 'high' as const,
@@ -251,7 +261,27 @@ export const sendPushToUsers = async (
   }
 };
 
+/**
+ * The normal way to notify one person: record it in-app, then try to deliver it
+ * to their device. Either half can fail without taking the other down.
+ */
+export const notifyUser = async (
+  user: any,
+  payload: PushNotificationPayload
+): Promise<void> => {
+  if (!user) return;
+
+  if (user._id) {
+    await saveNotification(user._id, payload);
+  }
+  if (user.fcmToken) {
+    await sendPush(user.fcmToken, payload);
+  }
+};
+
 export default {
   sendPush,
-  sendPushToUsers
+  sendPushToUsers,
+  notifyUser,
+  saveNotification,
 };

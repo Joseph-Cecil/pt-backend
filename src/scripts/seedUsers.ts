@@ -3,11 +3,11 @@ import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import User from "../models/user";
 
-const MONGO_URI = process.env.MONGODB_CONNECTION_STRING;
-if (!MONGO_URI) {
-  console.error("MONGODB_CONNECTION_STRING is not set in .env");
-  process.exit(1);
-}
+import { requireNonProductionUri } from "./seedGuards";
+
+// These accounts use a known password and include a superadmin — creating them
+// in production would be a straight account-takeover vector.
+const { uri: MONGO_URI, dbName } = requireNonProductionUri("seed:users");
 
 const PASSWORD = "Password1";
 
@@ -71,7 +71,11 @@ async function seedUsers() {
       console.log(`  SKIP  ${u.role.padEnd(12)} ${u.email}  (already exists)`);
       continue;
     }
-    await User.create({ ...u, passwordHash });
+    await User.create({
+      ...u,
+      passwordHash,
+      authMethod: "password",
+    });
     console.log(`  CREATE ${u.role.padEnd(12)} ${u.email}`);
   }
 

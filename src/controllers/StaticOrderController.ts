@@ -2,15 +2,65 @@ import { Request, Response } from "express";
 import StaticOrder from "../models/staticOrder";
 import { sendNewStaticOrderNotifications, sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import User from "../models/user";
+import { safeCaseInsensitiveRegex } from "../utils/regex";
+import { generateTrackingId } from "../utils/tracking";
+import { getPagination, buildPagination } from "../utils/pagination";
+import {
+  canStaticTransition,
+  isAssignedTo,
+  isStaticOrderStatus,
+} from "../utils/jobGuards";
+import { quoteStaticTotals } from "../services/staticQuote";
+import { logger } from "../utils/logger";
+import { v2 as cloudinary } from "cloudinary";
 
 const createStaticOrder = async (req: Request, res: Response) => {
   try {
-    const { staticOrder, name, phoneNumber, location, deliveryLocation, additionalInfo } = req.body;
-    if (!staticOrder || !name || !phoneNumber || !deliveryLocation) {
+    const {
+      staticOrder,
+      name,
+      phoneNumber,
+      location,
+      deliveryLocation,
+      additionalInfo,
+      voiceNoteUrl,
+      photoUrls,
+    } = req.body;
+    if (!staticOrder && !voiceNoteUrl) {
+      return res.status(400).json({ message: "Required fields are missing" });
+    }
+    if (!name || !phoneNumber || !deliveryLocation) {
       return res.status(400).json({ message: "Required fields are missing" });
     }
 
-    const newStaticOrder = new StaticOrder(req.body);
+    const photos = Array.isArray(photoUrls)
+      ? photoUrls.filter((u: unknown) => typeof u === "string").slice(0, 5)
+      : [];
+
+    const safeVoice =
+      typeof voiceNoteUrl === "string" &&
+      /^https:\/\//i.test(voiceNoteUrl) &&
+      voiceNoteUrl.length < 2048
+        ? voiceNoteUrl
+        : null;
+
+    if (!String(staticOrder).trim() && !safeVoice) {
+      return res.status(400).json({ message: "Type a list or attach a voice note" });
+    }
+
+    const newStaticOrder = new StaticOrder({
+      staticOrder: String(staticOrder || "(Voice note — listen to recording)").slice(0, 2000),
+      name,
+      phoneNumber,
+      location,
+      deliveryLocation,
+      additionalInfo,
+      voiceNoteUrl: safeVoice,
+      photoUrls: photos,
+      status: "pending",
+      trackingId: generateTrackingId("REQ"),
+      user: (req as any).userId || null,
+    });
     await newStaticOrder.save();
 
     // Auto-assign delivery
@@ -21,7 +71,11 @@ const createStaticOrder = async (req: Request, res: Response) => {
       let deliveryUser = null;
       
       if (area) {
-        deliveryUser = await User.findOne({ role: "delivery", areaName: new RegExp(area, "i") });
+        // Escape before use in a regex — this input is anonymous and unbounded
+        deliveryUser = await User.findOne({
+          role: "delivery",
+          areaName: safeCaseInsensitiveRegex(area),
+        });
       }
       
       if (!deliveryUser) {
@@ -61,9 +115,17 @@ const createStaticOrder = async (req: Request, res: Response) => {
 
 const getAllStaticOrders = async (req: Request, res: Response) => {
     try {
-        const staticOrders = await StaticOrder.find().populate("deliveryPersonnel");
+        const { page, limit, skip } = getPagination(req);
+        const [staticOrders, total] = await Promise.all([
+            StaticOrder.find()
+                .populate("deliveryPersonnel")
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit),
+            StaticOrder.countDocuments(),
+        ]);
 
-        res.json(staticOrders)
+        res.json({ orders: staticOrders, pagination: buildPagination(total, page, limit) });
     } catch (error) {
         console.log(error);
         res.status(500).json({message: "Something went wrong"});
@@ -147,15 +209,42 @@ export const updateStaticOrderByDelivery = async (req: Request, res: Response) =
   try {
     const { orderId } = req.params;
     const { status } = req.body as { status?: string };
-    const order = await StaticOrder.findById(orderId);
+    const me = (req as any).userId as string;
+    const role = (req as any).role as string | undefined;
+
+    let order = await StaticOrder.findById(orderId);
     if (!order) return res.status(404).json({ message: "Static Order not found" });
-    
-    const oldStatus = order.get("status") || "unknown";
-    
+
     if (!order.get("deliveryPersonnel")) {
-      order.set("deliveryPersonnel", (req as any).userId);
+      const claimed = await StaticOrder.findOneAndUpdate(
+        {
+          _id: orderId,
+          $or: [{ deliveryPersonnel: null }, { deliveryPersonnel: { $exists: false } }],
+        },
+        { $set: { deliveryPersonnel: me } },
+        { new: true }
+      );
+      if (!claimed) {
+        return res.status(409).json({ message: "Order already assigned" });
+      }
+      order = claimed;
+    } else if (role !== "superadmin" && !isAssignedTo(order.deliveryPersonnel, me)) {
+      return res.status(403).json({ message: "This order is not assigned to you" });
     }
-    if (status) order.set("status", status);
+    
+    const oldStatus = order.get("status") || "pending";
+
+    if (status) {
+      if (!isStaticOrderStatus(status)) {
+        return res.status(400).json({ message: "Invalid static order status" });
+      }
+      if (role !== "superadmin" && !canStaticTransition(oldStatus, status)) {
+        return res.status(400).json({
+          message: `Cannot move static order from "${oldStatus}" to "${status}"`,
+        });
+      }
+      order.set("status", status);
+    }
     await order.save();
 
     // ✅ Send status update notifications
@@ -174,16 +263,48 @@ export const updateStaticOrderByDelivery = async (req: Request, res: Response) =
   }
 };
 
-// Public: track static orders by phone number
-export const trackStaticOrdersByPhone = async (req: Request, res: Response) => {
+// Fields safe to hand back on a public tracking lookup. Deliberately excludes
+// the customer's name and phone number — the point of tracking is progress, and
+// a tracking response is the wrong place to re-disclose personal details.
+const PUBLIC_TRACKING_FIELDS =
+  "_id staticOrder deliveryLocation additionalInfo status createdAt updatedAt trackingId voiceNoteUrl photoUrls quote";
+
+/**
+ * Public: track one static order by its tracking code.
+ *
+ * Replaces lookup by phone number, which was enumerable: anyone could iterate
+ * Ghanaian mobile numbers and read back names and delivery addresses.
+ */
+export const trackStaticOrderByCode = async (req: Request, res: Response) => {
   try {
-    const phone = req.query.phoneNumber as string;
-    if (!phone) return res.status(400).json({ message: "phoneNumber is required" });
-    const orders = await StaticOrder.find({ phoneNumber: Number(phone) });
-    res.json(orders);
+    const trackingId = ((req.query.trackingId as string) || (req.params.trackingId as string) || "").trim();
+    if (!trackingId) {
+      return res.status(400).json({ message: "A tracking code is required" });
+    }
+
+    const order = await StaticOrder.findOne({ trackingId }).select(PUBLIC_TRACKING_FIELDS);
+    if (!order) {
+      return res.status(404).json({ message: "No order found with that tracking code" });
+    }
+
+    return res.json(order);
   } catch (e) {
-    console.log(e);
-    res.status(500).json({ message: "Something went wrong" });
+    console.error(e);
+    return res.status(500).json({ message: "Something went wrong" });
+  }
+};
+
+/** Signed-in customers can list their own requests without a code. */
+export const getMyStaticOrderHistory = async (req: Request, res: Response) => {
+  try {
+    const orders = await StaticOrder.find({ user: (req as any).userId })
+      .select(PUBLIC_TRACKING_FIELDS)
+      .sort({ createdAt: -1 })
+      .limit(50);
+    return res.json(orders);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Something went wrong" });
   }
 };
 
@@ -194,7 +315,7 @@ export const reassignStaticOrder = async (req: Request, res: Response) => {
     const { deliveryPersonnelId } = req.body;
     const order = await StaticOrder.findById(orderId);
     if (!order) return res.status(404).json({ message: "Static Order not found" });
-    const personnel = await require("../models/user").default.findOne({ _id: deliveryPersonnelId, role: "delivery" });
+    const personnel = await User.findOne({ _id: deliveryPersonnelId, role: "delivery" });
     if (!personnel) return res.status(400).json({ message: "Invalid delivery personnel" });
     order.deliveryPersonnel = personnel._id;
     await order.save();
@@ -204,4 +325,139 @@ export const reassignStaticOrder = async (req: Request, res: Response) => {
     return res.status(500).json({ message: "Failed to re-assign static order" });
   }
 };
-export default { createStaticOrder, getAllStaticOrders, getStaticOrder, updateStaticOrder, reassignStaticOrder };
+export const quoteStaticOrder = async (req: Request, res: Response) => {
+  try {
+    const orderId = req.params.orderId || req.params.id;
+    const order = await StaticOrder.findById(orderId);
+    if (!order) return res.status(404).json({ message: "Static Order not found" });
+
+    const { resolveServiceFeeConfig } = await import("../services/serviceFees");
+    const feeDefaults = await resolveServiceFeeConfig();
+    const totals = quoteStaticTotals({
+      goodsEstimateGhs: Number(req.body.goodsEstimateGhs),
+      shoppingFeeGhs: Number(req.body.shoppingFeeGhs ?? feeDefaults.staticShoppingFeeGhs),
+      deliveryFeeGhs: Number(req.body.deliveryFeeGhs ?? feeDefaults.staticDeliveryFeeGhs),
+    });
+
+    order.set("quote", {
+      ...totals,
+      quotedBy: (req as any).userId,
+      quotedAt: new Date(),
+      status: "sent",
+    });
+    if (req.body.actualGoodsGhs != null) {
+      order.set("actualGoodsGhs", Number(req.body.actualGoodsGhs));
+    }
+    if (typeof req.body.receiptPhotoUrl === "string") {
+      order.set("receiptPhotoUrl", req.body.receiptPhotoUrl);
+    }
+    await order.save();
+
+    logger.info(
+      {
+        template: "ago_quote_ready",
+        trackingId: order.get("trackingId"),
+        to: order.get("phoneNumber"),
+        totalGhs: totals.totalGhs,
+      },
+      "static quote ready — enqueueing WhatsApp"
+    );
+
+    const { notifyStaticQuoteReady } = await import("../services/whatsappOrderHooks");
+    await notifyStaticQuoteReady(order, totals.totalGhs);
+
+    return res.json(order);
+  } catch (error: any) {
+    const status = error?.status || 500;
+    return res.status(status).json({ message: error.message || "Failed to quote" });
+  }
+};
+
+export const respondStaticQuote = async (req: Request, res: Response) => {
+  try {
+    const orderId = req.params.orderId || req.params.id;
+    const accept = Boolean(req.body.accept);
+    const trackingId = String(req.body.trackingId || "").trim();
+    const order = await StaticOrder.findById(orderId);
+    if (!order) return res.status(404).json({ message: "Static Order not found" });
+
+    const quote = order.get("quote");
+    if (!quote || quote.status !== "sent") {
+      return res.status(400).json({ message: "No quote waiting for a reply" });
+    }
+
+    const userId = (req as any).userId as string | undefined;
+    const owns =
+      (userId && String(order.get("user") || "") === String(userId)) ||
+      (trackingId && trackingId === order.get("trackingId"));
+    if (!owns) {
+      return res.status(403).json({ message: "Use your tracking code to accept this quote" });
+    }
+
+    quote.status = accept ? "accepted" : "declined";
+    order.set("quote", quote);
+    await order.save();
+    return res.json(order);
+  } catch (error: any) {
+    return res.status(500).json({ message: error.message || "Failed to respond" });
+  }
+};
+
+export const uploadStaticMedia = async (req: Request, res: Response) => {
+  try {
+    const file = req.file as Express.Multer.File | undefined;
+    if (!file) return res.status(400).json({ message: "No file uploaded" });
+
+    const isAudio =
+      file.mimetype.startsWith("audio/") ||
+      file.mimetype === "video/webm" ||
+      file.mimetype === "application/octet-stream";
+    const isImage = file.mimetype.startsWith("image/");
+
+    if (!isAudio && !isImage) {
+      return res.status(400).json({ message: "Only photo or voice files are allowed" });
+    }
+
+    // Voice notes: keep Mongo tiny (URL only). Cap raw upload; Cloudinary recompresses.
+    if (isAudio && file.size > 1_200_000) {
+      return res.status(400).json({
+        message: "Voice note too large — keep it under 30 seconds",
+      });
+    }
+
+    const dataURI = `data:${file.mimetype};base64,${file.buffer.toString("base64")}`;
+
+    if (isAudio) {
+      const upload = await cloudinary.uploader.upload(dataURI, {
+        folder: "static-orders/voice",
+        resource_type: "video",
+        // Compact speech for free-tier Cloudinary + forever-small Mongo URLs
+        format: "mp3",
+        transformation: [
+          {
+            audio_codec: "mp3",
+            bit_rate: "32k",
+            audio_frequency: 16000,
+          },
+        ],
+      });
+      return res.status(201).json({
+        url: upload.secure_url,
+        bytes: upload.bytes,
+        duration: upload.duration,
+      });
+    }
+
+    const upload = await cloudinary.uploader.upload(dataURI, {
+      folder: "static-orders",
+      resource_type: "image",
+      transformation: [{ width: 1280, crop: "limit", quality: "auto:good" }],
+    });
+    return res.status(201).json({ url: upload.secure_url, bytes: upload.bytes });
+  } catch (error: any) {
+    console.error("uploadStaticMedia", error);
+    return res.status(500).json({ message: "Upload failed" });
+  }
+};
+
+export default { createStaticOrder, getAllStaticOrders, getStaticOrder, updateStaticOrder, reassignStaticOrder, quoteStaticOrder, respondStaticQuote, uploadStaticMedia };

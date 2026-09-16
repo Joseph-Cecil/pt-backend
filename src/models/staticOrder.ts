@@ -10,8 +10,12 @@ const staticOrderSchema = new mongoose.Schema({
         required: true
     },
     phoneNumber: {
-        type: Number,
-        required: true
+        // String, not Number. Ghanaian mobile numbers start with 0, which a
+        // numeric field silently strips (0244123456 -> 244123456), and "+233…"
+        // becomes NaN. Every other model already stores phones as strings.
+        type: String,
+        required: true,
+        trim: true,
     },
     location: {
         type: String
@@ -23,16 +27,44 @@ const staticOrderSchema = new mongoose.Schema({
     additionalInfo: {
         type: String
     },
+    voiceNoteUrl: { type: String, default: null },
+    photoUrls: { type: [String], default: [] },
+    quote: {
+        goodsEstimateGhs: { type: Number, min: 0 },
+        shoppingFeeGhs: { type: Number, min: 0 },
+        deliveryFeeGhs: { type: Number, min: 0 },
+        totalGhs: { type: Number, min: 0 },
+        quotedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        quotedAt: { type: Date },
+        status: {
+            type: String,
+            enum: ["pending", "sent", "accepted", "declined"],
+        },
+    },
+    actualGoodsGhs: { type: Number, min: 0 },
+    receiptPhotoUrl: { type: String, default: null },
     status: {
         type: String,
-        default:"pending"
+        enum: ["pending", "seen", "outForDelivery", "paid", "delivered", "cancelled"],
+        default: "pending",
     },
     deliveryPersonnel: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
-    createdAt: { type: Date, default: Date.now }
+    // Opaque, unguessable handle for public tracking. Lookups used to be keyed
+    // on the phone number, which let anyone walk a range of Ghanaian numbers
+    // and read back names and delivery addresses.
+    trackingId: { type: String, unique: true, sparse: true, index: true },
+    // Set when a signed-in customer places the order, so they can find it again
+    // without the code. Anonymous orders leave it null.
+    user: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+}, {
+    // Payout aggregation matches on updatedAt — without this the $match
+    // never hits and static-order earnings silently compute to zero.
+    timestamps: true,
 });
 
 staticOrderSchema.index({ deliveryPersonnel: 1, status: 1 });
 staticOrderSchema.index({ status: 1, createdAt: -1 });
+staticOrderSchema.index({ deliveryPersonnel: 1, updatedAt: -1 });
 
 const StaticOrder = mongoose.model("StaticOrder", staticOrderSchema);
 export default StaticOrder;

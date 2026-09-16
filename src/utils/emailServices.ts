@@ -1,4 +1,5 @@
 import { Resend } from 'resend';
+import { buildPasswordResetEmail, PasswordResetEmailData } from './passwordResetEmail';
 
 // Initialize Resend
 const resend = new Resend(process.env.RESEND_API_KEY);
@@ -9,7 +10,7 @@ const TEST_EMAIL = process.env.TEST_EMAIL || 'jodoi084@gmail.com';
 
 // Email configuration
 const FROM_EMAIL = process.env.FROM_EMAIL || 'onboarding@resend.dev';
-const FRONTEND_URL = 'https://agodeliver.onrender.com';
+const FRONTEND_URL = process.env.FRONTEND_URL || 'https://agodeliver.onrender.com';
 
 // Types
 export interface EmailNotificationPayload {
@@ -37,6 +38,19 @@ export interface StatusUpdateEmailData {
   newStatus: string;
   orderId: string;
   customerName?: string;
+}
+
+
+export interface OrderConfirmationEmailData {
+  orderNumber: string;
+  orderId: string;
+  customerName?: string;
+  restaurantName?: string;
+  items: { name: string; quantity: number; price: number }[];
+  subtotal: number;
+  deliveryFee: number;
+  grandTotal: number;
+  deliveryAddress?: string;
 }
 
 // Main send email function
@@ -469,8 +483,149 @@ Need help? support@agodeliver.com
   return sendEmail({ to, subject, html, text });
 };
 
+
+/**
+ * Customer-facing order confirmation.
+ *
+ * Distinct from sendNewOrderEmail, which is a staff alert ("New Order Alert",
+ * subject line naming the customer) and reads wrongly when sent to the person
+ * who placed the order. This one is a receipt: what they bought, what it costs
+ * including the delivery fee, and where it is going.
+ */
+export const sendOrderConfirmationEmail = async (
+  to: string,
+  data: OrderConfirmationEmailData
+) => {
+  const money = (n: number) => `₵${Number(n || 0).toFixed(2)}`;
+  const subject = `Order confirmed — #${data.orderNumber}`;
+
+  const itemRows = data.items
+    .map(
+      (item) => `
+        <tr>
+          <td style="padding: 10px 0; border-bottom: 1px solid #eceee9; color: #1a1f1c; font-size: 15px;">
+            ${item.quantity} &times; ${item.name}
+          </td>
+          <td style="padding: 10px 0; border-bottom: 1px solid #eceee9; color: #1a1f1c; font-size: 15px; text-align: right; white-space: nowrap;">
+            ${money(item.price * item.quantity)}
+          </td>
+        </tr>`
+    )
+    .join("");
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>${subject}</title>
+      </head>
+      <body style="margin:0;padding:0;background-color:#f3f4f2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f3f4f2;padding:24px 0;">
+          <tr><td align="center">
+            <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:10px;overflow:hidden;max-width:600px;">
+
+              <tr>
+                <td style="background-color:#0e6b58;padding:28px 36px;">
+                  <h1 style="margin:0;color:#ffffff;font-size:24px;font-weight:700;">Order confirmed</h1>
+                  <p style="margin:6px 0 0 0;color:rgba(255,255,255,0.9);font-size:15px;">
+                    #${data.orderNumber}${data.restaurantName ? ` &middot; ${data.restaurantName}` : ""}
+                  </p>
+                </td>
+              </tr>
+
+              <tr>
+                <td style="padding:32px 36px;">
+                  <p style="margin:0 0 24px 0;color:#3f4a41;font-size:15px;line-height:1.6;">
+                    ${data.customerName ? `Hi ${data.customerName},` : "Hi,"} thanks for your order.
+                    We have sent it to the shop and you will get an update as soon as it is being prepared.
+                  </p>
+
+                  <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                    ${itemRows}
+                    <tr>
+                      <td style="padding:12px 0 4px 0;color:#5c665d;font-size:14px;">Subtotal</td>
+                      <td style="padding:12px 0 4px 0;color:#5c665d;font-size:14px;text-align:right;">${money(data.subtotal)}</td>
+                    </tr>
+                    <tr>
+                      <td style="padding:4px 0;color:#5c665d;font-size:14px;">Delivery fee</td>
+                      <td style="padding:4px 0;color:#5c665d;font-size:14px;text-align:right;">${money(data.deliveryFee)}</td>
+                    </tr>
+                    <tr>
+                      <td style="padding:12px 0 0 0;border-top:2px solid #1a1f1c;color:#1a1f1c;font-size:17px;font-weight:700;">Total to pay</td>
+                      <td style="padding:12px 0 0 0;border-top:2px solid #1a1f1c;color:#1a1f1c;font-size:17px;font-weight:700;text-align:right;">${money(data.grandTotal)}</td>
+                    </tr>
+                  </table>
+
+                  <p style="margin:20px 0 0 0;color:#5c665d;font-size:13px;">Pay the rider on delivery.</p>
+
+                  ${
+                    data.deliveryAddress
+                      ? `<p style="margin:24px 0 0 0;color:#5c665d;font-size:14px;line-height:1.6;">
+                           <strong style="color:#1a1f1c;">Delivering to</strong><br>${data.deliveryAddress}
+                         </p>`
+                      : ""
+                  }
+
+                  <p style="margin:32px 0 0 0;">
+                    <a href="${FRONTEND_URL}/order-status"
+                       style="display:inline-block;background-color:#0e6b58;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:6px;font-size:15px;font-weight:600;">
+                      Track your order
+                    </a>
+                  </p>
+                </td>
+              </tr>
+
+              <tr>
+                <td style="padding:20px 36px;background-color:#f3f4f2;color:#8a9389;font-size:12px;">
+                  AGO Deliver &middot; Need help? <a href="mailto:support@agodeliver.com" style="color:#0e6b58;">support@agodeliver.com</a>
+                </td>
+              </tr>
+
+            </table>
+          </td></tr>
+        </table>
+      </body>
+    </html>
+  `;
+
+  const lines = [
+    `ORDER CONFIRMED — #${data.orderNumber}`,
+    data.restaurantName || "",
+    "",
+    ...data.items.map((i) => `${i.quantity} x ${i.name}  ${money(i.price * i.quantity)}`),
+    "",
+    `Subtotal      ${money(data.subtotal)}`,
+    `Delivery fee  ${money(data.deliveryFee)}`,
+    `Total to pay  ${money(data.grandTotal)}`,
+    "",
+    "Pay the rider on delivery.",
+    data.deliveryAddress ? `Delivering to: ${data.deliveryAddress}` : "",
+    "",
+    `Track your order: ${FRONTEND_URL}/order-status`,
+    "",
+    "AGO Deliver — support@agodeliver.com",
+  ];
+  const text = lines.join("\n");
+
+  return sendEmail({ to, subject, html, text });
+};
+
+
+/** Sends the password reset link. Template lives in ./passwordResetEmail. */
+export const sendPasswordResetEmail = async (
+  to: string,
+  data: PasswordResetEmailData
+) => {
+  const { subject, html, text } = buildPasswordResetEmail(data);
+  return sendEmail({ to, subject, html, text });
+};
+
 export default {
   sendEmail,
   sendNewOrderEmail,
-  sendOrderStatusEmail
+  sendOrderStatusEmail,
+  sendOrderConfirmationEmail,
+  sendPasswordResetEmail,
 };

@@ -4,9 +4,12 @@ import { Request, Response } from "express";
 import User from "../models/user";
 import Settings from "../models/settings";
 import Payout from "../models/payout";
+import MobileMoneyRequest from "../models/mobileMoneyRequest";
+import mongoose from "mongoose";
 import { logAdminAction } from "../utils/audit";
 import { isValidStatus } from "../utils/orderStatus";
-import { PAYOUT_CONFIG } from "../config/payoutConfig";
+import { getMondaySundayRange } from "../utils/jobGuards";
+import { listPersonnelWithWorkInWeek, upsertRiderPayout } from "../services/weeklyPayouts";
 
 const getOrder = async (req: Request, res: Response) => {
     try {
@@ -27,28 +30,104 @@ const getOrder = async (req: Request, res: Response) => {
 
 const getAllOrders = async (req: Request, res: Response) => {
   try {
-    const orders = await Order.find().populate("restaurant").populate("user");
-    const totalCollected = orders.reduce((sum, o) => sum + (o.get("paidAmount") || 0), 0);
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 50));
 
-    // Earnings per role
-    const shopOwnerEarnings: Record<string, number> = {};
-    const deliveryEarnings: Record<string, number> = {};
+    // Metrics are computed across ALL orders, not just the page, so the
+    // dashboard totals stay correct while the payload stays bounded.
+    // This previously ran a Restaurant.findById inside a loop over every order
+    // in the collection — one round trip per order on a single request.
+    const [metricsDoc] = await Order.aggregate([
+      {
+        $lookup: {
+          from: "restaurants",
+          localField: "restaurant",
+          foreignField: "_id",
+          as: "restaurantDoc",
+        },
+      },
+      { $unwind: { path: "$restaurantDoc", preserveNullAndEmptyArrays: true } },
+      {
+        $group: {
+          _id: null,
+          totalCollected: { $sum: { $ifNull: ["$paidAmount", 0] } },
+          // Outstanding across every order, measured against the grand total.
+          // Computing this client-side would only ever see the current page.
+          totalOutstanding: {
+            $sum: {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    {
+                      $cond: [
+                        { $gt: [{ $ifNull: ["$grandTotal", 0] }, 0] },
+                        "$grandTotal",
+                        {
+                          $add: [
+                            { $ifNull: ["$totalAmount", 0] },
+                            { $ifNull: ["$deliveryFee", 0] },
+                            { $ifNull: ["$serviceFee", 0] },
+                          ],
+                        },
+                      ],
+                    },
+                    { $ifNull: ["$paidAmount", 0] },
+                  ],
+                },
+              ],
+            },
+          },
+          // Shop owners earn the items subtotal; the delivery fee is not theirs.
+          shopOwnerEarnings: {
+            $push: {
+              $cond: [
+                { $and: ["$restaurantDoc.user", { $gt: [{ $ifNull: ["$paidAmount", 0] }, 0] }] },
+                { k: { $toString: "$restaurantDoc.user" }, v: { $ifNull: ["$totalAmount", 0] } },
+                "$$REMOVE",
+              ],
+            },
+          },
+          deliveryEarnings: {
+            $push: {
+              $cond: [
+                "$deliveryPersonnel",
+                { k: { $toString: "$deliveryPersonnel" }, v: { $ifNull: ["$paidAmount", 0] } },
+                "$$REMOVE",
+              ],
+            },
+          },
+        },
+      },
+    ]);
 
-    for (const o of orders as any[]) {
-      // Shop owner: sum paidAmount for orders of their restaurant
-      const restaurant = await Restaurant.findById(o.restaurant).select("user");
-      const ownerId = restaurant?.user?.toString?.();
-      if (ownerId) {
-        shopOwnerEarnings[ownerId] = (shopOwnerEarnings[ownerId] || 0) + (o.paidAmount || 0);
-      }
-      // Delivery personnel: sum paidAmount for orders they delivered
-      const deliveryId = o.deliveryPersonnel?.toString?.() || o.deliveryPersonnel?._id?.toString?.();
-      if (deliveryId) {
-        deliveryEarnings[deliveryId] = (deliveryEarnings[deliveryId] || 0) + (o.paidAmount || 0);
-      }
-    }
+    // $push gives one entry per order; fold duplicates into a per-user total.
+    const foldByKey = (entries: { k: string; v: number }[] = []) =>
+      entries.reduce<Record<string, number>>((acc, { k, v }) => {
+        acc[k] = (acc[k] || 0) + v;
+        return acc;
+      }, {});
 
-    res.json({ orders, metrics: { totalCollected, shopOwnerEarnings, deliveryEarnings } });
+    const [orders, total] = await Promise.all([
+      Order.find()
+        .populate("restaurant")
+        .populate("user")
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit),
+      Order.countDocuments(),
+    ]);
+
+    res.json({
+      orders,
+      pagination: { total, page, pages: Math.ceil(total / limit), limit },
+      metrics: {
+        totalCollected: metricsDoc?.totalCollected ?? 0,
+        totalOutstanding: metricsDoc?.totalOutstanding ?? 0,
+        shopOwnerEarnings: foldByKey(metricsDoc?.shopOwnerEarnings),
+        deliveryEarnings: foldByKey(metricsDoc?.deliveryEarnings),
+      },
+    });
   } catch (error) {
     console.log(error);
     res.status(500).json({ message: "Something went wrong" });
@@ -107,8 +186,10 @@ const verifyRestaurant = async (req: Request, res: Response) => {
     await restaurant.save();
 
     if (verified && restaurant.user) {
-      const userId = (restaurant.user as any)._id;
-      if (userId) {
+      const owner = restaurant.user as any;
+      const userId = owner._id;
+      // Never demote staff (esp. superadmin) when verifying a shop they own.
+      if (userId && owner.role === "customer") {
         await User.findByIdAndUpdate(userId, { role: "shop_owner" });
       }
     }
@@ -180,7 +261,22 @@ export const getSettings = async (_req: Request, res: Response) => {
 
 export const updateSettings = async (req: Request, res: Response) => {
   try {
-    const { deliveryFeePercentage, serviceFeePercentage, effectiveFrom, defaultDeliveryFee, defaultServiceFeePercent, mobileMoneyFeeSharePercentage } = req.body as any;
+    const {
+      deliveryFeePercentage,
+      serviceFeePercentage,
+      effectiveFrom,
+      defaultDeliveryFee,
+      defaultServiceFeePercent,
+      mobileMoneyFeeSharePercentage,
+      weeklyShopFeeGhs,
+      gasDeliveryFeeGhs,
+      wellnessDeliveryFeeGhs,
+      staticDeliveryFeeGhs,
+      staticShoppingFeeGhs,
+      momoFeePct,
+      momoFeeFloorGhs,
+      momoFeeCapGhs,
+    } = req.body as any;
     let settings = await Settings.findOne();
     if (!settings) settings = new Settings({});
     const before = settings.toObject();
@@ -189,6 +285,23 @@ export const updateSettings = async (req: Request, res: Response) => {
     if (typeof defaultDeliveryFee === "number") settings.defaultDeliveryFee = defaultDeliveryFee;
     if (typeof defaultServiceFeePercent === "number") settings.defaultServiceFeePercent = defaultServiceFeePercent;
     if (typeof mobileMoneyFeeSharePercentage === "number") settings.mobileMoneyFeeSharePercentage = mobileMoneyFeeSharePercentage;
+    if (typeof weeklyShopFeeGhs === "number" && weeklyShopFeeGhs >= 0) {
+      settings.set("weeklyShopFeeGhs", weeklyShopFeeGhs);
+    }
+    const moneyFields: Array<[string, unknown]> = [
+      ["gasDeliveryFeeGhs", gasDeliveryFeeGhs],
+      ["wellnessDeliveryFeeGhs", wellnessDeliveryFeeGhs],
+      ["staticDeliveryFeeGhs", staticDeliveryFeeGhs],
+      ["staticShoppingFeeGhs", staticShoppingFeeGhs],
+      ["momoFeePct", momoFeePct],
+      ["momoFeeFloorGhs", momoFeeFloorGhs],
+      ["momoFeeCapGhs", momoFeeCapGhs],
+    ];
+    for (const [key, val] of moneyFields) {
+      if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+        settings.set(key, val);
+      }
+    }
     if (effectiveFrom) settings.effectiveFrom = new Date(effectiveFrom);
     await settings.save();
 
@@ -206,129 +319,25 @@ export const updateSettings = async (req: Request, res: Response) => {
   }
 };
 
-// Compute or fetch payouts for a given ISO week (Saturday end)
 export const listPayouts = async (req: Request, res: Response) => {
   try {
     const { weekStart, weekEnd } = req.query as any;
-    // Determine week range: default to current week Monday..Saturday 23:59
-    const now = new Date();
-    const start = weekStart ? new Date(weekStart) : (() => {
-      const d = new Date(now);
-      const day = d.getDay();
-      const diffToMonday = (day === 0 ? -6 : 1) - day; // Monday start
-      d.setDate(d.getDate() + diffToMonday);
-      d.setHours(0,0,0,0);
-      return d;
-    })();
-    const end = weekEnd ? new Date(weekEnd) : (() => {
-      const d = new Date(start);
-      // Saturday end
-      d.setDate(d.getDate() + 5);
-      d.setHours(23,59,59,999);
-      return d;
-    })();
+    const current = getMondaySundayRange();
+    const start = weekStart ? new Date(weekStart) : current.start;
+    const end = weekEnd ? new Date(weekEnd) : current.end;
 
-    // Payout formula (fixed): 60% of 5 GHS per order + 60% of MM fees
-    // We intentionally ignore any configured delivery/service fees here per new rule
-    const { DELIVERY_SHARE_PCT: deliveryPct, PER_ORDER_BASE_FEE: perOrderBaseFee, MM_SHARE_PCT: mmSharePct } = PAYOUT_CONFIG;
-
-    // Aggregate orders within range grouped by deliveryPersonnel
-    const pipeline: any[] = [
-      { $match: { updatedAt: { $gte: start, $lte: end }, status: { $in: ["paid","delivered"] } } },
-      { $group: {
-          _id: "$deliveryPersonnel",
-          ordersCount: { $sum: 1 }
-        }
-      },
-    ];
-    const grouped = await (Order as any).aggregate(pipeline);
-
-    // Aggregate mobile money fees grouped by deliveryPersonnel
-    const MobileMoneyRequest = require("../models/mobileMoneyRequest").default as any;
-    const mmGrouped = await MobileMoneyRequest.aggregate([
-      { $match: { updatedAt: { $gte: start, $lte: end }, status: "completed" } },
-      { $group: { _id: "$deliveryPersonnel", totalMMFees: { $sum: { $ifNull: ["$fee", 0] } }, count: { $sum: 1 } } }
-    ]);
-    const mmMap = new Map<string, any>(mmGrouped.filter((g:any)=>g._id).map((g:any)=>[String(g._id), g]));
-
-    // Aggregate static orders grouped by deliveryPersonnel
-    const StaticOrder = require("../models/staticOrder").default as any;
-    const staticGrouped = await StaticOrder.aggregate([
-      { $match: { updatedAt: { $gte: start, $lte: end }, status: { $in: ["paid","delivered"] } } },
-      { $group: { _id: "$deliveryPersonnel", staticOrdersCount: { $sum: 1 } } }
-    ]);
-    const staticMap = new Map<string, any>(staticGrouped.filter((g:any)=>g._id).map((g:any)=>[String(g._id), g]));
-
-    // Upsert payouts per personnel for week
-    const results: any[] = [];
-    const processedPersonnel = new Set<string>();
-    
-    // Process regular orders
-    for (const g of grouped) {
-      if (!g._id) continue;
-      processedPersonnel.add(String(g._id));
-      const deliveryShare = (g.ordersCount || 0) * perOrderBaseFee * deliveryPct;
-      const serviceShare = 0; // per new formula service fees not included
-      const mm = mmMap.get(String(g._id));
-      const mmShare = ((mm?.totalMMFees || 0) * mmSharePct);
-      const staticOrder = staticMap.get(String(g._id));
-      const staticOrdersCount = staticOrder?.staticOrdersCount || 0;
-      const staticShare = (staticOrdersCount * perOrderBaseFee * deliveryPct);
-      const amountDue = Math.round((deliveryShare + mmShare + staticShare) * 100) / 100;
-      const payout = await Payout.findOneAndUpdate(
-        { deliveryPersonnel: g._id, weekStart: start, weekEnd: end },
-        {
-          $setOnInsert: { currency: "GHS" },
-          $set: {
-            amountDue,
-            breakdown: {
-              ordersCount: g.ordersCount || 0,
-              deliveryFeeShare: Math.round(deliveryShare * 100) / 100,
-              serviceFeeShare: 0,
-              mmFeeShare: Math.round(mmShare * 100) / 100,
-              staticFeeShare: Math.round(staticShare * 100) / 100,
-            },
-          },
-        },
-        { new: true, upsert: true }
-      );
-      await payout.populate("deliveryPersonnel");
-      results.push(payout);
-    }
-    
-    // Process static orders for personnel not in regular orders
-    for (const staticOrderData of staticGrouped) {
-      if (!staticOrderData._id || processedPersonnel.has(String(staticOrderData._id))) continue;
-      const staticOrdersCount = staticOrderData?.staticOrdersCount || 0;
-      const staticOrderShare = (staticOrdersCount * perOrderBaseFee * deliveryPct);
-      const mm = mmMap.get(String(staticOrderData._id));
-      const mmShare = ((mm?.totalMMFees || 0) * mmSharePct);
-      const amountDue = Math.round((staticOrderShare + mmShare) * 100) / 100;
-      const payout = await Payout.findOneAndUpdate(
-        { deliveryPersonnel: staticOrderData._id, weekStart: start, weekEnd: end },
-        {
-          $setOnInsert: { currency: "GHS" },
-          $set: {
-            amountDue,
-            breakdown: {
-              ordersCount: 0,
-              deliveryFeeShare: 0,
-              serviceFeeShare: 0,
-              mmFeeShare: Math.round(mmShare * 100) / 100,
-              staticFeeShare: Math.round(staticOrderShare * 100) / 100,
-            },
-          },
-        },
-        { new: true, upsert: true }
-      );
-      await payout.populate("deliveryPersonnel");
-      results.push(payout);
+    const ids = await listPersonnelWithWorkInWeek(start, end);
+    const results = [];
+    for (const id of ids) {
+      results.push(await upsertRiderPayout(new mongoose.Types.ObjectId(id), start, end));
     }
 
-    // Also include any existing payouts in range (e.g., already paid) that may have no orders this week
-    const existing = await Payout.find({ weekStart: start, weekEnd: end }).populate("deliveryPersonnel");
-    const mergedMap = new Map(existing.map((p: any) => [p.deliveryPersonnel.toString(), p]));
-    for (const r of results) mergedMap.set(r.deliveryPersonnel._id.toString(), r);
+    // Settled weeks with no new work still belong on the sheet.
+    const existing = await Payout.find({ weekStart: start }).populate("deliveryPersonnel");
+    const personnelKey = (p: any) =>
+      String(p.deliveryPersonnel?._id ?? p.deliveryPersonnel);
+    const mergedMap = new Map(existing.map((p: any) => [personnelKey(p), p]));
+    for (const r of results) mergedMap.set(personnelKey(r), r);
 
     return res.json({ weekStart: start, weekEnd: end, payouts: Array.from(mergedMap.values()) });
   } catch (e) {
@@ -422,7 +431,6 @@ export const getAnalytics = async (_req: Request, res: Response) => {
 
     // Mobile money analytics
     const mmPipe = (start: Date) => ([ { $match: { createdAt: { $gte: start } } }, { $group: { _id: null, count: { $sum: 1 }, totalAmount: { $sum: "$amount" }, totalFees: { $sum: "$fee" } } } ]);
-    const MobileMoneyRequest = require("../models/mobileMoneyRequest").default as any;
     const [mmToday] = await MobileMoneyRequest.aggregate(mmPipe(todayStart));
     const [mmWeek] = await MobileMoneyRequest.aggregate(mmPipe(weekStart));
     const [mmMonth] = await MobileMoneyRequest.aggregate(mmPipe(monthStart));
@@ -443,6 +451,221 @@ export const getAnalytics = async (_req: Request, res: Response) => {
   } catch (e) {
     console.log(e);
     return res.status(500).json({ message: "unable to get analytics" });
+  }
+};
+
+/** Screen 20 ink banner + by-line / by-area / hourly. */
+export const getOverview = async (_req: Request, res: Response) => {
+  try {
+    const { buildAdminOverview } = await import("../services/adminOverview");
+    return res.json(await buildAdminOverview());
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to get overview" });
+  }
+};
+
+/** Platform P&L: fees, rider share, owner keep — week / month / year. */
+export const getFinance = async (req: Request, res: Response) => {
+  try {
+    const { buildAdminFinance } = await import("../services/adminFinance");
+    const periodRaw = String(req.query.period || "week").toLowerCase();
+    const period =
+      periodRaw === "month" || periodRaw === "year" || periodRaw === "week"
+        ? periodRaw
+        : "week";
+    const offset = Number(req.query.offset);
+    return res.json(
+      await buildAdminFinance(period, Number.isFinite(offset) ? Math.trunc(offset) : 0)
+    );
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to get finance" });
+  }
+};
+
+export const listShopPayoutsAdmin = async (req: Request, res: Response) => {
+  try {
+    const { listAdminShopPayouts } = await import("../services/adminOverview");
+    const weekFrom = req.query.weekStart ? new Date(String(req.query.weekStart)) : undefined;
+    return res.json(await listAdminShopPayouts(weekFrom));
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to list shop payouts" });
+  }
+};
+
+export const toggleShopPayoutPaid = async (req: Request, res: Response) => {
+  try {
+    const ShopPayout = (await import("../models/shopPayout")).default;
+    const { payoutId } = req.params;
+    const payout = await ShopPayout.findById(payoutId).populate("restaurant", "restaurantName");
+    if (!payout) return res.status(404).json({ message: "payout not found" });
+    const wasPaid = payout.isPaid;
+    payout.isPaid = !payout.isPaid;
+    payout.paidAt = payout.isPaid ? new Date() : undefined;
+    if (req.body.momoRef) payout.momoRef = String(req.body.momoRef);
+    await payout.save();
+
+    logAdminAction({
+      actor: req.userId,
+      action: payout.isPaid ? "SHOP_PAYOUT_MARKED_PAID" : "SHOP_PAYOUT_MARKED_UNPAID",
+      targetModel: "ShopPayout",
+      targetId: payoutId,
+      metadata: {
+        restaurant: (payout.restaurant as any)?._id?.toString(),
+        amountDue: payout.amountDue,
+        wasPaid,
+      },
+      ip: req.ip,
+    });
+
+    return res.json(payout);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to toggle shop payout" });
+  }
+};
+
+export const approveMondayPayouts = async (req: Request, res: Response) => {
+  try {
+    const current = getMondaySundayRange();
+    const start = req.body.weekStart ? new Date(req.body.weekStart) : current.start;
+    const riderIds = await listPersonnelWithWorkInWeek(start, current.end);
+    let ridersMarked = 0;
+    for (const id of riderIds) {
+      const p = await upsertRiderPayout(new mongoose.Types.ObjectId(id), start, current.end);
+      if (!p.isPaid) {
+        p.isPaid = true;
+        p.paidAt = new Date();
+        await p.save();
+        ridersMarked += 1;
+      }
+    }
+
+    const { listAdminShopPayouts } = await import("../services/adminOverview");
+    const { payouts: shopPayouts } = await listAdminShopPayouts(start);
+    let shopsMarked = 0;
+    for (const sp of shopPayouts) {
+      if (!sp.isPaid && Number(sp.amountDue) > 0) {
+        sp.isPaid = true;
+        sp.paidAt = new Date();
+        await sp.save();
+        shopsMarked += 1;
+      }
+    }
+
+    logAdminAction({
+      actor: req.userId,
+      action: "PAYOUTS_APPROVE_MONDAY",
+      targetModel: "Payout",
+      metadata: { weekStart: start, ridersMarked, shopsMarked },
+      ip: req.ip,
+    });
+
+    return res.json({ weekStart: start, ridersMarked, shopsMarked });
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to approve Monday payouts" });
+  }
+};
+
+/** Screen 35 — product QA worklists. */
+export const getProductsQa = async (_req: Request, res: Response) => {
+  try {
+    const Product = (await import("../models/product")).default;
+    const Restaurant = (await import("../models/restaurant")).default;
+
+    const products = await Product.find().lean();
+    const missingPhotos = products.filter((p: any) => !p.imageUrl);
+    const prices = products.map((p: any) => Number(p.price) || 0).filter((n) => n > 0);
+    const median = prices.sort((a, b) => a - b)[Math.floor(prices.length / 2)] || 0;
+    const oddPrices = products.filter((p: any) => {
+      const price = Number(p.price) || 0;
+      return price <= 0 || (median > 0 && (price > median * 5 || price < median * 0.15));
+    });
+
+    const shops = await Restaurant.find().select("restaurantName menuItems areaName").lean();
+    const longSoldOut: any[] = [];
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    for (const s of shops) {
+      for (const item of (s as any).menuItems || []) {
+        if (item.soldOut) {
+          const until = item.soldOutUntil ? new Date(item.soldOutUntil).getTime() : 0;
+          const stale = !item.soldOutUntil || until < dayAgo;
+          if (stale) {
+            longSoldOut.push({
+              shopId: s._id,
+              shopName: (s as any).restaurantName,
+              itemId: item._id,
+              name: item.name,
+              soldOutUntil: item.soldOutUntil || null,
+            });
+          }
+        }
+      }
+    }
+
+    return res.json({
+      missingPhotos: missingPhotos.slice(0, 50),
+      oddPrices: oddPrices.slice(0, 50),
+      longSoldOut: longSoldOut.slice(0, 50),
+      counts: {
+        missingPhotos: missingPhotos.length,
+        oddPrices: oddPrices.length,
+        longSoldOut: longSoldOut.length,
+      },
+    });
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to load product QA" });
+  }
+};
+
+/** Screen 40 — rider applications awaiting approval. */
+export const getRiderApplications = async (_req: Request, res: Response) => {
+  try {
+    const apps = await User.find({
+      role: "delivery",
+      onboardingStatus: { $in: ["applied", "documents_pending", "approved"] },
+    })
+      .select("name email phoneNumber zone areaName onboardingStatus documents guarantor createdAt isOnline")
+      .sort({ createdAt: -1 });
+    return res.json({ applications: apps });
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to list applications" });
+  }
+};
+
+export const patchRiderOnboardingStatus = async (req: Request, res: Response) => {
+  try {
+    const { userId } = req.params;
+    const { onboardingStatus } = req.body as { onboardingStatus: string };
+    const allowed = ["documents_pending", "approved", "active", "suspended"];
+    if (!allowed.includes(onboardingStatus)) {
+      return res.status(400).json({ message: "Invalid status" });
+    }
+    const user = await User.findOneAndUpdate(
+      { _id: userId, role: "delivery" },
+      { $set: { onboardingStatus } },
+      { new: true }
+    ).select("name onboardingStatus zone");
+    if (!user) return res.status(404).json({ message: "Rider not found" });
+
+    logAdminAction({
+      actor: req.userId,
+      action: "RIDER_ONBOARDING_STATUS",
+      targetModel: "User",
+      targetId: userId,
+      metadata: { onboardingStatus },
+      ip: req.ip,
+    });
+
+    return res.json(user);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to update rider" });
   }
 };
 

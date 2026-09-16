@@ -39,6 +39,21 @@ router.get(
 
 router.patch("/order/:orderId/status", authenticate, authorize("shop_owner", "superadmin"), MyRestaurantController.updateOrderStatus)
 
+router.post(
+  "/order/:orderId/reject",
+  authenticate,
+  authorize("shop_owner", "superadmin"),
+  MyRestaurantController.rejectOrder
+)
+
+// Shop confirms the real cost of customer-described items
+router.patch(
+  "/order/:orderId/custom-prices",
+  authenticate,
+  authorize("shop_owner", "superadmin"),
+  MyRestaurantController.confirmCustomItemPrices
+)
+
 // GET /api/my/restuarant
 router.get("/", authenticate, authorize("customer", "delivery", "shop_owner", "superadmin"), MyRestaurantController.getMyRestaurant);
 
@@ -46,21 +61,21 @@ router.get("/", authenticate, authorize("customer", "delivery", "shop_owner", "s
 // /api/my/restaurant
 router.post(
   "/",
+  authenticate,
+  authorize("customer", "delivery", "shop_owner", "superadmin"),
   upload.single("imageFile"),
   handleMulterError,
   validateMyRestaurantRequest,
-  authenticate,
-  authorize("customer", "delivery", "shop_owner", "superadmin"),
   MyRestaurantController.createMyRestaurant
 );
 
 router.put(
   "/",
+  authenticate,
+  authorize("shop_owner", "superadmin"),
   upload.single("imageFile"),
   handleMulterError,
   validateMyRestaurantRequest,
-  authenticate,
-  authorize("shop_owner", "superadmin"),
   MyRestaurantController.updateMyRestaurant
 );
 

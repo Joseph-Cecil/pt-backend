@@ -30,7 +30,7 @@ const uploadImage = async (file: Express.Multer.File) => {
     folder: "adverts",
     invalidate: true,
   });
-  return uploadResponse.url;
+  return uploadResponse.secure_url;
 };
 
 export const getBannerConfig = async (req: Request, res: Response) => {
@@ -45,6 +45,30 @@ export const getBannerConfig = async (req: Request, res: Response) => {
   } catch (error) {
     console.error("getBannerConfig error", error);
     return res.status(500).json({ message: "Failed to load banner config" });
+  }
+};
+
+/** Public: customer-facing delivery / service fees (admin Settings). */
+export const getDeliveryConfig = async (_req: Request, res: Response) => {
+  try {
+    const { resolveServiceFeeConfig } = await import("../services/serviceFees");
+    const { FEE_MIN_GHS, FEE_MAX_GHS } = await import("../utils/deliveryFees");
+    const fees = await resolveServiceFeeConfig();
+    return res.json({
+      baseDeliveryFeeGhs: fees.shopDeliveryFeeGhs,
+      feeMinGhs: FEE_MIN_GHS,
+      feeMaxGhs: FEE_MAX_GHS,
+      gasDeliveryFeeGhs: fees.gasDeliveryFeeGhs,
+      wellnessDeliveryFeeGhs: fees.wellnessDeliveryFeeGhs,
+      staticDeliveryFeeGhs: fees.staticDeliveryFeeGhs,
+      staticShoppingFeeGhs: fees.staticShoppingFeeGhs,
+      momoFeePct: fees.momoFeePct,
+      momoFeeFloorGhs: fees.momoFeeFloorGhs,
+      momoFeeCapGhs: fees.momoFeeCapGhs,
+    });
+  } catch (error) {
+    console.error("getDeliveryConfig error", error);
+    return res.status(500).json({ message: "Failed to load delivery config" });
   }
 };
 

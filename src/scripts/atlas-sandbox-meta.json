@@ -1,0 +1,8 @@
+{
+  "key": "sandbox",
+  "label": "AGO Deliver UI redesign sandbox",
+  "createdFor": "full-app-redesign-master",
+  "notes": "Isolated database for UI/UX redesign. Switch MONGODB_CONNECTION_STRING back to your original DB name to restore prior data.",
+  "createdAt": { "$date": "2026-09-08T12:00:00.000Z" },
+  "updatedAt": { "$date": "2026-09-08T12:00:00.000Z" }
+}

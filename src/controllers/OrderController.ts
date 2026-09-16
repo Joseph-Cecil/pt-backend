@@ -4,15 +4,35 @@ import Restaurant from "../models/restaurant";
 import User from "../models/user";
 import Order from "../models/order";
 import { sendNewOrderNotifications, sendStatusUpdateNotifications } from "../utils/orderNotifications";
-import { calculateDeliveryFee } from "../utils/deliveryFees";
+import { NotServiceableError, quoteDeliveryFeeGhs } from "../utils/deliveryFees";
 import { canDeliveryTransition, isValidStatus } from "../utils/orderStatus";
+import { isAssignedTo, paidAmountAllowed } from "../utils/jobGuards";
+import { safeCaseInsensitiveRegex } from "../utils/regex";
+import { getPagination } from "../utils/pagination";
+import { findAreaByIdOrSlugOrName } from "../services/geo";
+import { cancellationQuoteFor, grantLoyaltyOnDelivered, stampJobTime } from "../services/orderLifecycle";
+import SavedAddress from "../models/savedAddress";
+import { resolveAttributedCampaign, bumpAttributedOrder } from "./AdsController";
+import { AD_SOURCE_COOKIE } from "../config/adRates";
+
+// Client-generated ids for items the customer described themselves
+export const CUSTOM_ITEM_PREFIX = "custom-";
+const MAX_CUSTOM_ITEM_PRICE = 10000; // mirrors the cap the cart form enforces
+const MAX_CUSTOM_ITEM_NAME = 200;
+const MAX_ITEM_QUANTITY = 100;
 
 const getMyorders = async (req: Request, res: Response) => {
   try {
+    // Bounded: a customer's history grows without limit, and this is fetched on
+    // every visit to the order status page.
+    const { limit, skip } = getPagination(req, 50);
     const orders = await Order.find({ user: req.userId })
       .populate("restaurant")
       .populate("user")
-      .populate("deliveryPersonnel");
+      .populate("deliveryPersonnel")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
 
     res.json(orders);
   } catch (error) {
@@ -68,16 +88,17 @@ type CheckoutSessionRequest = {
   deliveryDetails: DeliveryDetails;
   totalAmount: number;
   restaurantId: string;
+  tipGhs?: number;
+  channel?: "app" | "whatsapp";
+  deliveryAreaId?: string;
+  savedAddressId?: string;
+  sourceAdCampaign?: string;
+  idempotencyKey?: string;
 };
 
 const createCheckoutSession = async (req: Request, res: Response) => {
   try {
     const checkoutSessionRequest: CheckoutSessionRequest = req.body;
-
-    console.log(
-      "Incoming request body:",
-      JSON.stringify(checkoutSessionRequest, null, 2)
-    );
 
     // Validate request body
     if (
@@ -89,9 +110,27 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Invalid request data" });
     }
 
-    const { restaurantId } = checkoutSessionRequest;
+    const idempotencyKey = String(
+      req.get("Idempotency-Key") ||
+        (checkoutSessionRequest as { idempotencyKey?: string }).idempotencyKey ||
+        ""
+    )
+      .trim()
+      .slice(0, 128);
+    if (!idempotencyKey) {
+      return res.status(400).json({
+        message: "Idempotency-Key header is required to place an order",
+      });
+    }
+    const existing = await Order.findOne({
+      user: req.userId,
+      idempotencyKey,
+    });
+    if (existing) {
+      return res.status(200).json(existing);
+    }
 
-    console.log("Restaurant ID:", restaurantId);
+    const { restaurantId } = checkoutSessionRequest;
 
     // Validate restaurantId and convert to ObjectId
     if (!mongoose.Types.ObjectId.isValid(restaurantId)) {
@@ -110,34 +149,140 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       restaurant.menuItems.map((item) => [item._id.toString(), item])
     );
 
+    // A custom item is one the customer described themselves because it is not
+    // on the menu. It is identified by its id prefix, which the client
+    // generates as `custom-<timestamp>`.
+    const isCustomItem = (item: CartItem) =>
+      typeof item.menuItemId === "string" && item.menuItemId.startsWith(CUSTOM_ITEM_PREFIX);
+
     for (const cartItem of checkoutSessionRequest.cartItems) {
+      const quantity = Number(cartItem.quantity);
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_ITEM_QUANTITY) {
+        return res.status(400).json({ message: "Invalid item quantity" });
+      }
+
+      if (isCustomItem(cartItem)) {
+        // Custom items carry a customer estimate rather than a shop price, so
+        // they get their own bounds instead of a menu lookup.
+        const name = typeof cartItem.name === "string" ? cartItem.name.trim() : "";
+        if (!name) {
+          return res.status(400).json({ message: "Custom items need a description" });
+        }
+        if (name.length > MAX_CUSTOM_ITEM_NAME) {
+          return res.status(400).json({ message: "Custom item description is too long" });
+        }
+        const price = Number(cartItem.price);
+        if (!Number.isFinite(price) || price <= 0 || price > MAX_CUSTOM_ITEM_PRICE) {
+          return res.status(400).json({
+            message: `Custom item price must be between 0 and ${MAX_CUSTOM_ITEM_PRICE}`,
+          });
+        }
+        continue;
+      }
+
       if (!menuItemMap.has(cartItem.menuItemId)) {
         return res.status(400).json({ message: `Menu item not found: ${cartItem.menuItemId}` });
       }
-      if (cartItem.quantity < 1 || !Number.isInteger(cartItem.quantity)) {
-        return res.status(400).json({ message: "Invalid item quantity" });
+    }
+
+    // Menu item prices always come from the server. Custom items are the one
+    // exception and are explicitly marked as estimates the shop must confirm,
+    // so an estimate can never be mistaken for a settled price.
+    const calculatedTotal = checkoutSessionRequest.cartItems.reduce((sum, item) => {
+      if (isCustomItem(item)) {
+        return sum + Number(item.price) * Number(item.quantity);
+      }
+      const menuItem = menuItemMap.get(item.menuItemId)!;
+      return sum + (menuItem.price ?? 0) * Number(item.quantity);
+    }, 0);
+
+    const hasCustomItems = checkoutSessionRequest.cartItems.some(isCustomItem);
+
+    const deliverTo = await findAreaByIdOrSlugOrName(
+      checkoutSessionRequest.deliveryAreaId ||
+        checkoutSessionRequest.deliveryDetails?.areaName
+    );
+    const sellerArea =
+      (restaurant as any).areaId
+        ? await findAreaByIdOrSlugOrName(String((restaurant as any).areaId))
+        : await findAreaByIdOrSlugOrName(restaurant.areaName);
+
+    if (!deliverTo || !sellerArea) {
+      return res.status(400).json({
+        message: "Pick a delivery area we serve. Search is closed until an area is chosen.",
+      });
+    }
+    if (String(deliverTo.cluster) !== String(sellerArea.cluster)) {
+      return res.status(400).json({ message: "That drop-off is not serviceable from this shop" });
+    }
+
+    let deliveryFee: number;
+    try {
+      deliveryFee = await quoteDeliveryFeeGhs(sellerArea.slug, deliverTo.slug);
+    } catch (err) {
+      if (err instanceof NotServiceableError) {
+        return res.status(400).json({ message: err.message });
+      }
+      throw err;
+    }
+
+    const tipGhs = Math.max(0, Number(checkoutSessionRequest.tipGhs) || 0);
+    if (tipGhs > 200) {
+      return res.status(400).json({ message: "Tip is too large" });
+    }
+
+    let loyaltyCreditApplied = false;
+    if (deliveryFee > 0) {
+      const credited = await User.findOneAndUpdate(
+        { _id: req.userId, freeDeliveryCredits: { $gt: 0 } },
+        { $inc: { freeDeliveryCredits: -1 } },
+        { new: true }
+      );
+      if (credited) {
+        deliveryFee = 0;
+        loyaltyCreditApplied = true;
       }
     }
 
-    // Total is calculated from server prices — client-submitted prices are ignored
-    const calculatedTotal = checkoutSessionRequest.cartItems.reduce((sum, item) => {
-      const menuItem = menuItemMap.get(item.menuItemId)!;
-      return sum + (menuItem.price ?? 0) * item.quantity;
-    }, 0);
+    const serviceFee = 0;
+    const grandTotal = calculatedTotal + deliveryFee + serviceFee + tipGhs;
 
-    // Delivery fee is always calculated server-side
-    const deliveryFee = calculateDeliveryFee(restaurant.areaName);
+    if (checkoutSessionRequest.savedAddressId) {
+      const saved = await SavedAddress.findOne({
+        _id: checkoutSessionRequest.savedAddressId,
+        user: req.userId,
+      });
+      if (!saved) {
+        return res.status(400).json({ message: "Saved address not found" });
+      }
+    }
 
     // Build cart with authoritative server-side names and prices
     const sanitizedCartItems = checkoutSessionRequest.cartItems.map((item) => {
+      if (isCustomItem(item)) {
+        return {
+          menuItemId: item.menuItemId,
+          name: String(item.name).trim(),
+          quantity: Number(item.quantity),
+          price: Number(item.price),
+          isCustom: true,
+        };
+      }
       const menuItem = menuItemMap.get(item.menuItemId)!;
       return {
         menuItemId: item.menuItemId,
         name: menuItem.name ?? item.name,
-        quantity: item.quantity,
+        quantity: Number(item.quantity),
         price: menuItem.price ?? 0,
+        isCustom: false,
       };
     });
+
+    const attributedCampaignId = await resolveAttributedCampaign(
+      checkoutSessionRequest.sourceAdCampaign ||
+        (req.cookies?.[AD_SOURCE_COOKIE] as string | undefined),
+      restaurant._id as mongoose.Types.ObjectId
+    );
 
     const newOrder = new Order({
       restaurant: restaurant,
@@ -146,28 +291,58 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       deliveryDetails: checkoutSessionRequest.deliveryDetails,
       totalAmount: calculatedTotal,
       deliveryFee,
-      serviceFee: 0, // calculated by backend only — not accepted from client
+      serviceFee,
+      tipGhs,
+      grandTotal,
+      awaitingPriceConfirmation: hasCustomItems,
       cartItems: sanitizedCartItems,
+      channel: checkoutSessionRequest.channel === "whatsapp" ? "whatsapp" : "app",
+      deliveryAreaId: deliverTo._id,
+      sellerAreaId: sellerArea._id,
+      savedAddressId: checkoutSessionRequest.savedAddressId || undefined,
+      loyaltyCreditApplied,
+      sourceAdCampaign: attributedCampaignId || undefined,
+      idempotencyKey,
       createdAt: new Date(),
     });
 
-    await newOrder.save();
+    try {
+      await newOrder.save();
+    } catch (err: any) {
+      // Concurrent double-submit with the same key — return the winner.
+      if (err?.code === 11000 && idempotencyKey) {
+        const raced = await Order.findOne({ user: req.userId, idempotencyKey });
+        if (raced) return res.status(200).json(raced);
+      }
+      throw err;
+    }
+    if (attributedCampaignId) {
+      await bumpAttributedOrder(attributedCampaignId);
+    }
 
-    // Auto-assign order to delivery personnel (prefer by areaName, fallback to random)
+    // Prefer a rider whose home area is the seller's or the customer's, then
+    // anyone rostered on the cluster — not a random rider in the whole country.
     try {
       const area = checkoutSessionRequest.deliveryDetails?.areaName;
       let deliveryUser = null;
 
-      // First try to find delivery personnel in same area
-      if (area) {
-        const escapedArea = area.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const prefer = {
+        role: "delivery",
+        $or: [
+          { homeAreaId: sellerArea._id },
+          { homeAreaId: deliverTo._id },
+          { clusterId: deliverTo.cluster },
+        ],
+      };
+      deliveryUser = await User.findOne(prefer);
+
+      if (!deliveryUser && area) {
         deliveryUser = await User.findOne({
           role: "delivery",
-          areaName: new RegExp(escapedArea, "i"),
+          areaName: safeCaseInsensitiveRegex(area),
         });
       }
 
-      // If no delivery personnel in same area, assign randomly
       if (!deliveryUser) {
         const allDeliveryPersonnel = await User.find({ role: "delivery" });
         if (allDeliveryPersonnel.length > 0) {
@@ -203,40 +378,6 @@ const createCheckoutSession = async (req: Request, res: Response) => {
   }
 };
 
-const updateOrderStatusByShop = async (req: Request, res: Response) => {
-  try {
-    const { orderId } = req.params;
-    const { status } = req.body as { status: string };
-    const order = await Order.findById(orderId)
-      .populate("restaurant")
-      .populate("user");
-    if (!order) return res.sendStatus(404);
-
-    // Shop owner can only update to these statuses
-    const allowedShopStatuses = ["pending", "preparing", "readyForPickup"];
-    if (!allowedShopStatuses.includes(status)) {
-      return res.status(400).json({ message: "Invalid status for shop owner" });
-    }
-
-    const oldStatus = order.status || "unknown";
-
-    // Update the order
-    order.status = status as any;
-    await order.save();
-
-    console.log(`✅ Order ${orderId} status updated: ${oldStatus} → ${status}`);
-
-    sendStatusUpdateNotifications(order, oldStatus, "restaurant_order").catch((e) =>
-      console.error("❌ Failed to send status update notifications", e)
-    );
-
-    return res.json(order);
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ message: "Failed" });
-  }
-};
-
 const updateOrderStatusByDelivery = async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
@@ -248,6 +389,11 @@ const updateOrderStatusByDelivery = async (req: Request, res: Response) => {
       .populate("restaurant")
       .populate("user");
     if (!order) return res.sendStatus(404);
+
+    const role = (req as any).role as string | undefined;
+    if (role !== "superadmin" && !isAssignedTo(order.deliveryPersonnel, (req as any).userId)) {
+      return res.status(403).json({ message: "This order is not assigned to you" });
+    }
 
     if (!isValidStatus(status)) {
       return res.status(400).json({ message: "Invalid order status" });
@@ -263,10 +409,21 @@ const updateOrderStatusByDelivery = async (req: Request, res: Response) => {
 
     // Update the order status
     order.status = status as any;
+    stampJobTime(order, status);
 
-    // Only update paidAmount if provided
+    if (oldStatus !== "delivered" && status === "delivered") {
+      await grantLoyaltyOnDelivered(order.user);
+    }
+
     if (typeof paidAmount === "number") {
+      if (!paidAmountAllowed(order.grandTotal, paidAmount)) {
+        return res.status(400).json({
+          message: `paidAmount must match the order total (₵${(order.grandTotal ?? 0).toFixed(2)})`,
+        });
+      }
       order.paidAmount = paidAmount;
+    } else if (status === "paid" && typeof order.grandTotal === "number") {
+      order.paidAmount = order.grandTotal;
     }
 
     await order.save();
@@ -287,6 +444,80 @@ const updateOrderStatusByDelivery = async (req: Request, res: Response) => {
   }
 };
 
+const getCancellationQuote = async (req: Request, res: Response) => {
+  try {
+    const order = await Order.findById(req.params.orderId);
+    if (!order) return res.sendStatus(404);
+    const role = (req as any).role as string | undefined;
+    if (role !== "superadmin" && String(order.user) !== String(req.userId)) {
+      return res.sendStatus(403);
+    }
+    if (order.get("cancellation")?.cancelledAt) {
+      return res.status(400).json({ message: "Order already cancelled" });
+    }
+    return res.json(
+      cancellationQuoteFor({
+        status: order.status || undefined,
+        totalAmount: order.totalAmount ?? undefined,
+        deliveryFee: order.deliveryFee ?? undefined,
+        tipGhs: (order as any).tipGhs ?? undefined,
+        grandTotal: order.grandTotal ?? undefined,
+      })
+    );
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed" });
+  }
+};
+
+const cancelOrder = async (req: Request, res: Response) => {
+  try {
+    const order = await Order.findById(req.params.orderId);
+    if (!order) return res.sendStatus(404);
+    if (String(order.user) !== String(req.userId) && (req as any).role !== "superadmin") {
+      return res.sendStatus(403);
+    }
+    if (order.get("cancellation")?.cancelledAt) {
+      return res.status(400).json({ message: "Order already cancelled" });
+    }
+    if (["delivered", "paid"].includes(order.status || "")) {
+      return res.status(400).json({ message: "This order can no longer be cancelled" });
+    }
+
+    const quote = cancellationQuoteFor({
+      status: order.status || undefined,
+      totalAmount: order.totalAmount ?? undefined,
+      deliveryFee: order.deliveryFee ?? undefined,
+      tipGhs: (order as any).tipGhs ?? undefined,
+      grandTotal: order.grandTotal ?? undefined,
+    });
+
+    const reason = String(req.body.reason || "").trim().slice(0, 200);
+    order.set("cancellation", {
+      cancelledAt: new Date(),
+      cancelledBy: (req as any).role === "superadmin" ? "admin" : "customer",
+      reason: reason || "Customer cancelled",
+      refundGhs: quote.refundGhs,
+      refundStatus: "pending",
+    });
+    order.status = "cancelled";
+    order.statusHistory = order.statusHistory || [];
+    order.statusHistory.push({
+      status: "cancelled",
+      timestamp: new Date(),
+      updatedBy: req.userId as any,
+      updatedByRole: (req as any).role,
+    } as any);
+    // Unassign so cancelled jobs cannot stay on a rider board.
+    order.deliveryPersonnel = undefined as any;
+    await order.save();
+    return res.json({ order, quote });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to cancel" });
+  }
+};
+
 const rateOrder = async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
@@ -298,6 +529,13 @@ const rateOrder = async (req: Request, res: Response) => {
     if (order.status !== "delivered")
       return res.status(400).json({ message: "Order not delivered yet" });
     order.rating = { score, comment, createdAt: new Date() } as any;
+    if (typeof (req.body as any).riderScore === "number") {
+      (order as any).riderRating = {
+        score: (req.body as any).riderScore,
+        comment: (req.body as any).riderComment,
+        createdAt: new Date(),
+      };
+    }
     await order.save();
 
     console.log(`⭐ Order ${orderId} rated: ${score}/5`);
@@ -314,7 +552,8 @@ export default {
   createCheckoutSession,
   getRestaurantOrders,
   getOrder,
-  updateOrderStatusByShop,
   updateOrderStatusByDelivery,
   rateOrder,
+  getCancellationQuote,
+  cancelOrder,
 };

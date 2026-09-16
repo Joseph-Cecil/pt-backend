@@ -1,10 +1,39 @@
-import express from "express";
-import StaticOrderController, { getMyStaticOrders, trackStaticOrdersByPhone, updateStaticOrderByDelivery } from "../controllers/StaticOrderController";
-import { authenticate, authorize } from "../middleware/auth";
+import express, { Request, Response, NextFunction } from "express";
+import multer from "multer";
+import StaticOrderController, { getMyStaticOrders, trackStaticOrderByCode, getMyStaticOrderHistory, updateStaticOrderByDelivery } from "../controllers/StaticOrderController";
+import { authenticate, authorize, optionalAuthenticate } from "../middleware/auth";
 
 const router = express.Router();
 
-router.post("/", StaticOrderController.createStaticOrder);
+const mediaUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 1_500_000 },
+  fileFilter: (_req, file, cb) => {
+    const ok =
+      file.mimetype.startsWith("image/") ||
+      file.mimetype.startsWith("audio/") ||
+      file.mimetype === "video/webm" ||
+      file.mimetype === "application/octet-stream";
+    if (ok) cb(null, true);
+    else cb(new Error("Only photo or voice files are allowed"));
+  },
+});
+
+const handleMulterError = (err: any, _req: Request, res: Response, next: NextFunction) => {
+  if (err instanceof multer.MulterError || err?.message?.includes("photo or voice")) {
+    return res.status(400).json({ message: err.message });
+  }
+  next(err);
+};
+
+router.post("/", optionalAuthenticate, StaticOrderController.createStaticOrder);
+router.post(
+  "/media",
+  optionalAuthenticate,
+  mediaUpload.single("file"),
+  handleMulterError,
+  StaticOrderController.uploadStaticMedia
+);
 
 router.get("/admin-static-orders", authenticate, authorize("superadmin"), StaticOrderController.getAllStaticOrders);
 
@@ -12,14 +41,22 @@ router.get("/admin-static-orders/:orderId", authenticate, authorize("superadmin"
 
 router.patch("/admin-static-orders/:orderId", authenticate, authorize("superadmin"), StaticOrderController.updateStaticOrder);
 
-// Superadmin: re-assign static order to a different delivery personnel
 router.patch("/admin-static-orders/:orderId/reassign", authenticate, authorize("superadmin"), StaticOrderController.reassignStaticOrder);
 
-// Delivery routes for static orders
+router.post(
+  "/admin-static-orders/:orderId/quote",
+  authenticate,
+  authorize("superadmin"),
+  StaticOrderController.quoteStaticOrder
+);
+
+router.post("/:orderId/respond-quote", optionalAuthenticate, StaticOrderController.respondStaticQuote);
+
 router.get("/delivery-static-orders", authenticate, authorize("delivery", "superadmin"), getMyStaticOrders);
 router.patch("/delivery-static-orders/:orderId", authenticate, authorize("delivery", "superadmin"), updateStaticOrderByDelivery);
 
-// Public tracking by phone number
-router.get("/track", trackStaticOrdersByPhone);
+router.get("/track", trackStaticOrderByCode);
+
+router.get("/mine", authenticate, getMyStaticOrderHistory);
 
 export default router;

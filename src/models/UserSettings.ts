@@ -17,6 +17,14 @@ export interface UserSettingsDocument extends Document {
     };
     theme: "light" | "dark" | "auto";
     language: string;
+    channels: {
+        whatsappOrderUpdates: boolean;
+        push: boolean;
+        whatsappVendorOffers: boolean;
+        sms: boolean;
+    };
+    dataSaver: boolean;
+    hideWellnessOrders: boolean;
     createdAt: Date;
     updatedAt: Date;
 }
@@ -52,6 +60,14 @@ const userSettingsSchema = new Schema<UserSettingsDocument>(
             type: String,
             default: "en",
         },
+        channels: {
+            whatsappOrderUpdates: { type: Boolean, default: true },
+            push: { type: Boolean, default: true },
+            whatsappVendorOffers: { type: Boolean, default: false },
+            sms: { type: Boolean, default: false },
+        },
+        dataSaver: { type: Boolean, default: false },
+        hideWellnessOrders: { type: Boolean, default: false },
     },
     {
         timestamps: true,

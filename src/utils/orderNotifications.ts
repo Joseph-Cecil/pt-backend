@@ -1,7 +1,7 @@
-import { sendPush, sendPushToUsers } from './push';
+import { notifyUser, sendPushToUsers } from './push';
 import User from '../models/user';
 import Restaurant from '../models/restaurant';
-import { sendNewOrderEmail } from './emailServices';
+import { sendNewOrderEmail, sendOrderConfirmationEmail } from './emailServices';
 
 const sendNotificationAndEmail = async (
     user: any,
@@ -9,16 +9,17 @@ const sendNotificationAndEmail = async (
     emailData: any
   ): Promise<void> => {
     const promises: Promise<any>[] = [];
-  
-    // Send push notification if user has FCM token
-    if (user?.fcmToken) {
-      promises.push(
-        sendPush(user.fcmToken, pushPayload).catch(err => {
-          console.error(`   ⚠️ Push failed for ${user.email}:`, err.message);
-        })
-      );
-    }
-  
+
+    // notifyUser records the notification in-app and then attempts delivery.
+    // This used to call sendPush directly without the user id, so nothing was
+    // ever written to the Notification collection and the in-app list stayed
+    // empty for everyone but superadmins.
+    promises.push(
+      notifyUser(user, pushPayload).catch(err => {
+        console.error(`   ⚠️ Notify failed for ${user?.email}:`, err.message);
+      })
+    );
+
     // Send email notification if user has email
     if (user?.email) {
       promises.push(
@@ -38,6 +39,60 @@ const sendNotificationAndEmail = async (
   
     console.log(`\n📢 Sending notifications (Push + Email) for order #${orderNumber}...`);
   
+    // 0. Confirm to the customer who placed the order.
+    // They used to be the one party nobody told: no push, no email, no in-app
+    // record — the first they heard was a status change, if they had a token.
+    try {
+      const customer = await User.findById(order.user);
+      if (customer) {
+        const subtotal = Number(order.totalAmount ?? 0);
+        const deliveryFee = Number(order.deliveryFee ?? 0);
+        const grandTotal =
+          Number(order.grandTotal) > 0
+            ? Number(order.grandTotal)
+            : subtotal + deliveryFee + Number(order.serviceFee ?? 0);
+
+        notifications.push(
+          notifyUser(customer, {
+            title: "✅ Order placed",
+            body: `Order #${orderNumber} from ${restaurant.restaurantName} — GH₵${grandTotal.toFixed(2)}`,
+            orderId: order._id.toString(),
+            type: 'new_order',
+            data: {
+              restaurantName: restaurant.restaurantName,
+              orderType: 'restaurant_order',
+            },
+          }).catch((e) => console.error("   ⚠️ Customer notify failed:", e?.message))
+        );
+
+        if (customer.email) {
+          const d = (order.deliveryDetails || {}) as any;
+          const address = [d.houseNumber, d.streetName, d.areaName].filter(Boolean).join(", ");
+          notifications.push(
+            sendOrderConfirmationEmail(customer.email, {
+              orderNumber,
+              orderId: order._id.toString(),
+              customerName: d.name || customer.name || undefined,
+              restaurantName: restaurant.restaurantName,
+              items: (order.cartItems || []).map((i: any) => ({
+                name: i.name,
+                quantity: Number(i.quantity ?? 0),
+                price: Number(i.price ?? 0),
+              })),
+              subtotal,
+              deliveryFee,
+              grandTotal,
+              deliveryAddress: address || undefined,
+            })
+              .then(() => undefined)
+              .catch((e) => console.error("   ⚠️ Customer confirmation email failed:", e?.message))
+          );
+        }
+      }
+    } catch (e) {
+      console.error("   ❌ Failed to notify customer:", e);
+    }
+
     // 1. Notify shop owner
     try {
       const restaurantPopulated = await Restaurant.findById(restaurant._id).populate("user");
@@ -338,261 +393,6 @@ const sendNotificationAndEmail = async (
     console.log(`\n📊 Notification summary: ${successful}/${notifications.length} sent (Push + Email)\n`);
   };
 
-// // Notification helper for regular restaurant orders
-// export const sendNewOrderNotifications = async (order: any, restaurant: any) => {
-//   const notifications: Promise<void>[] = [];
-//   const orderNumber = order._id.toString().slice(-6);
-
-//   console.log(`\n📢 Sending notifications for order #${orderNumber}...`);
-
-//   // 1. Notify shop owner
-//   try {
-//     const restaurantPopulated = await Restaurant.findById(restaurant._id).populate("user");
-//     const shopUser = (restaurantPopulated as any)?.user;
-    
-//     console.log(`   👤 Shop owner: ${shopUser?.email || 'unknown'}`);
-//     console.log(`   🔑 Has FCM token: ${!!shopUser?.fcmToken}`);
-    
-//     if (shopUser?.fcmToken) {
-//       notifications.push(
-//         sendPush(shopUser.fcmToken, {
-//           title: "🎉 New Order Received!",
-//           body: `Order #${orderNumber} - ${order.cartItems?.length || 0} items - GH₵${order.totalAmount}`,
-//           orderId: order._id.toString(),
-//           type: 'new_order',
-//           data: { 
-//             restaurantName: restaurant.restaurantName,
-//             orderType: 'restaurant_order'
-//           }
-//         })
-//       );
-//     } else {
-//       console.log(`   ⚠️ Shop owner has no FCM token - notification skipped`);
-//     }
-//   } catch (e) {
-//     console.error("   ❌ Failed to notify shop owner:", e);
-//   }
-
-//   // 2. Notify delivery personnel if assigned
-//   if (order.deliveryPersonnel) {
-//     try {
-//       const deliveryUser = await User.findById(order.deliveryPersonnel);
-      
-//       console.log(`   🚚 Delivery: ${deliveryUser?.email || 'unknown'}`);
-//       console.log(`   🔑 Has FCM token: ${!!deliveryUser?.fcmToken}`);
-      
-//       if (deliveryUser?.fcmToken) {
-//         notifications.push(
-//           sendPush(deliveryUser.fcmToken, {
-//             title: "🚚 New Delivery Assignment!",
-//             body: `Order #${orderNumber} from ${restaurant.restaurantName}`,
-//             orderId: order._id.toString(),
-//             type: 'new_order',
-//             data: { 
-//               restaurantName: restaurant.restaurantName,
-//               area: order.deliveryDetails?.areaName,
-//               orderType: 'restaurant_order'
-//             }
-//           })
-//         );
-//       } else {
-//         console.log(`   ⚠️ Delivery personnel has no FCM token - notification skipped`);
-//       }
-//     } catch (e) {
-//       console.error("   ❌ Failed to notify delivery personnel:", e);
-//     }
-//   } else {
-//     console.log(`   ⚠️ No delivery personnel assigned yet`);
-//   }
-
-//   // 3. Notify all superadmins
-//   try {
-//     const superadmins = await User.find({ 
-//       role: "superadmin",
-//       fcmToken: { $exists: true, $ne: null }
-//     });
-    
-//     console.log(`   👑 Superadmins with FCM tokens: ${superadmins.length}`);
-    
-//     if (superadmins.length > 0) {
-//       notifications.push(
-//         sendPushToUsers(superadmins, {
-//           title: "📊 New Restaurant Order!",
-//           body: `Order #${orderNumber} from ${restaurant.restaurantName} - GH₵${order.totalAmount}`,
-//           orderId: order._id.toString(),
-//           type: 'new_order',
-//           data: { 
-//             restaurantName: restaurant.restaurantName,
-//             totalAmount: order.totalAmount.toString(),
-//             orderType: 'restaurant_order'
-//           }
-//         })
-//       );
-//     } else {
-//       console.log(`   ⚠️ No superadmins with FCM tokens found`);
-//     }
-//   } catch (e) {
-//     console.error("   ❌ Failed to notify superadmins:", e);
-//   }
-
-//   const results = await Promise.allSettled(notifications);
-//   const successful = results.filter(r => r.status === 'fulfilled').length;
-//   console.log(`\n📊 Notification summary: ${successful}/${notifications.length} sent\n`);
-// };
-
-// // Notification helper for static orders
-// export const sendNewStaticOrderNotifications = async (staticOrder: any) => {
-//   const notifications: Promise<void>[] = [];
-//   const orderNumber = staticOrder._id.toString().slice(-6);
-
-//   console.log(`\n📢 Sending notifications for static order #${orderNumber}...`);
-
-//   // 1. Notify delivery personnel if assigned
-//   if (staticOrder.deliveryPersonnel) {
-//     try {
-//       const deliveryUser = await User.findById(staticOrder.deliveryPersonnel);
-      
-//       console.log(`   🚚 Delivery: ${deliveryUser?.email || 'unknown'}`);
-//       console.log(`   🔑 Has FCM token: ${!!deliveryUser?.fcmToken}`);
-      
-//       if (deliveryUser?.fcmToken) {
-//         notifications.push(
-//           sendPush(deliveryUser.fcmToken, {
-//             title: "📦 New Static Order Assigned!",
-//             body: `Order #${orderNumber} - ${staticOrder.name} (${staticOrder.deliveryLocation})`,
-//             orderId: staticOrder._id.toString(),
-//             type: 'new_order',
-//             data: { 
-//               customerName: staticOrder.name,
-//               location: staticOrder.deliveryLocation,
-//               phone: staticOrder.phoneNumber,
-//               orderType: 'static_order'
-//             }
-//           })
-//         );
-//       } else {
-//         console.log(`   ⚠️ Delivery personnel has no FCM token`);
-//       }
-//     } catch (e) {
-//       console.error("   ❌ Failed to notify delivery personnel:", e);
-//     }
-//   } else {
-//     console.log(`   ⚠️ No delivery personnel assigned yet`);
-//   }
-
-//   // 2. Notify all superadmins
-//   try {
-//     const superadmins = await User.find({ 
-//       role: "superadmin",
-//       fcmToken: { $exists: true, $ne: null }
-//     });
-    
-//     console.log(`   👑 Superadmins with FCM tokens: ${superadmins.length}`);
-    
-//     if (superadmins.length > 0) {
-//       notifications.push(
-//         sendPushToUsers(superadmins, {
-//           title: "📦 New Static Order!",
-//           body: `Order #${orderNumber} - ${staticOrder.name} to ${staticOrder.deliveryLocation}`,
-//           orderId: staticOrder._id.toString(),
-//           type: 'new_order',
-//           data: { 
-//             customerName: staticOrder.name,
-//             location: staticOrder.deliveryLocation,
-//             orderType: 'static_order'
-//           }
-//         })
-//       );
-//     } else {
-//       console.log(`   ⚠️ No superadmins with FCM tokens`);
-//     }
-//   } catch (e) {
-//     console.error("   ❌ Failed to notify superadmins:", e);
-//   }
-
-//   const results = await Promise.allSettled(notifications);
-//   const successful = results.filter(r => r.status === 'fulfilled').length;
-//   console.log(`\n📊 Notification summary: ${successful}/${notifications.length} sent\n`);
-// };
-
-// // Notification helper for mobile money requests
-// export const sendNewMomoRequestNotifications = async (momoRequest: any) => {
-//   const notifications: Promise<void>[] = [];
-//   const requestNumber = momoRequest._id.toString().slice(-6);
-
-//   console.log(`\n📢 Sending notifications for momo request #${requestNumber}...`);
-
-//   // 1. Notify delivery personnel if assigned
-//   if (momoRequest.deliveryPersonnel) {
-//     try {
-//       const deliveryUser = await User.findById(momoRequest.deliveryPersonnel);
-      
-//       console.log(`   🚚 Delivery: ${deliveryUser?.email || 'unknown'}`);
-//       console.log(`   🔑 Has FCM token: ${!!deliveryUser?.fcmToken}`);
-      
-//       if (deliveryUser?.fcmToken) {
-//         notifications.push(
-//           sendPush(deliveryUser.fcmToken, {
-//             title: "💰 New Mobile Money Request!",
-//             body: `Request #${requestNumber} - ${momoRequest.type.toUpperCase()} ${momoRequest.network} - GH₵${momoRequest.amount}`,
-//             orderId: momoRequest._id.toString(),
-//             type: 'new_order',
-//             data: { 
-//               customerName: momoRequest.customerName,
-//               type: momoRequest.type,
-//               network: momoRequest.network,
-//               amount: momoRequest.amount.toString(),
-//               area: momoRequest.areaName,
-//               orderType: 'momo_request'
-//             }
-//           })
-//         );
-//       } else {
-//         console.log(`   ⚠️ Delivery personnel has no FCM token`);
-//       }
-//     } catch (e) {
-//       console.error("   ❌ Failed to notify delivery personnel:", e);
-//     }
-//   }
-
-//   // 2. Notify all superadmins
-//   try {
-//     const superadmins = await User.find({ 
-//       role: "superadmin",
-//       fcmToken: { $exists: true, $ne: null }
-//     });
-    
-//     console.log(`   👑 Superadmins with FCM tokens: ${superadmins.length}`);
-    
-//     if (superadmins.length > 0) {
-//       notifications.push(
-//         sendPushToUsers(superadmins, {
-//           title: "💰 New Mobile Money Request!",
-//           body: `Request #${requestNumber} - ${momoRequest.type.toUpperCase()} ${momoRequest.network} - GH₵${momoRequest.amount}`,
-//           orderId: momoRequest._id.toString(),
-//           type: 'new_order',
-//           data: { 
-//             customerName: momoRequest.customerName,
-//             type: momoRequest.type,
-//             network: momoRequest.network,
-//             amount: momoRequest.amount.toString(),
-//             fee: momoRequest.fee.toString(),
-//             orderType: 'momo_request'
-//           }
-//         })
-//       );
-//     } else {
-//       console.log(`   ⚠️ No superadmins with FCM tokens`);
-//     }
-//   } catch (e) {
-//     console.error("   ❌ Failed to notify superadmins:", e);
-//   }
-
-//   const results = await Promise.allSettled(notifications);
-//   const successful = results.filter(r => r.status === 'fulfilled').length;
-//   console.log(`\n📊 Notification summary: ${successful}/${notifications.length} sent\n`);
-// };
-
 // Status update notifications (for all order types)
 export const sendStatusUpdateNotifications = async (
   order: any, 
@@ -621,15 +421,15 @@ export const sendStatusUpdateNotifications = async (
   if (order.user) {
     try {
       const customer = await User.findById(order.user);
-      if (customer?.fcmToken) {
+      if (customer) {
         notifications.push(
-          sendPush(customer.fcmToken, {
+          notifyUser(customer, {
             title: "📱 Order Status Update",
             body: message,
             orderId: order._id.toString(),
             type: 'status_update',
-            data: { 
-              oldStatus, 
+            data: {
+              oldStatus,
               newStatus: order.status,
               orderType
             }
@@ -644,10 +444,10 @@ export const sendStatusUpdateNotifications = async (
   // Notify superadmins for important statuses
   if (["paid", "completed", "delivered"].includes(order.status)) {
     try {
-      const superadmins = await User.find({ 
-        role: "superadmin",
-        fcmToken: { $exists: true, $ne: null }
-      });
+      // Don't filter on fcmToken: admins without a device still need the
+      // in-app record. sendPushToUsers saves for everyone and pushes to
+      // whoever has a token.
+      const superadmins = await User.find({ role: "superadmin" });
       
       if (superadmins.length > 0) {
         const amount = order.paidAmount || order.totalAmount || order.amount || 0;
@@ -672,4 +472,17 @@ export const sendStatusUpdateNotifications = async (
   const results = await Promise.allSettled(notifications);
   const successful = results.filter(r => r.status === 'fulfilled').length;
   console.log(`\n📊 Status update summary: ${successful}/${notifications.length} sent\n`);
+
+  // WhatsApp channel (queued until Meta templates are live)
+  try {
+    const { notifyOrderWhatsAppStatus, notifyMomoAssignedWhatsApp } =
+      await import("../services/whatsappOrderHooks");
+    if (orderType === "restaurant_order" || orderType === "static_order") {
+      await notifyOrderWhatsAppStatus(order, order.status);
+    } else if (orderType === "momo_request" && order.status === "assigned") {
+      await notifyMomoAssignedWhatsApp(order);
+    }
+  } catch (e) {
+    console.error("   ❌ WhatsApp status enqueue failed:", e);
+  }
 };

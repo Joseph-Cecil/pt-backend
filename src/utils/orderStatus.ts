@@ -1,37 +1,56 @@
 // Valid status values (must match the Order schema enum)
 export const VALID_ORDER_STATUSES = [
-  "pending", "placed", "received", "preparing", "readyForPickup",
-  "seen", "inProgress", "outForDelivery", "paid", "delivered",
+  "pending",
+  "placed",
+  "received",
+  "preparing",
+  "readyForPickup",
+  "seen",
+  "inProgress",
+  "outForDelivery",
+  "paid",
+  "delivered",
+  "cancelled",
+  "rejected",
 ] as const;
 
-export type OrderStatus = typeof VALID_ORDER_STATUSES[number];
+export type OrderStatus = (typeof VALID_ORDER_STATUSES)[number];
+
+export const TERMINAL_ORDER_STATUSES = ["paid", "delivered", "cancelled", "rejected"] as const;
+
+export const isTerminalOrderStatus = (status: string | undefined | null) =>
+  Boolean(status && (TERMINAL_ORDER_STATUSES as readonly string[]).includes(status));
 
 // Statuses the shop owner is permitted to transition to
 const SHOP_TRANSITIONS: Record<string, string[]> = {
-  pending:        ["received"],
-  placed:         ["received"],
-  received:       ["preparing"],
-  preparing:      ["readyForPickup"],
+  pending: ["received", "rejected"],
+  placed: ["received", "rejected"],
+  received: ["preparing"],
+  preparing: ["readyForPickup"],
   readyForPickup: [],
-  seen:           [],
-  inProgress:     [],
+  seen: [],
+  inProgress: [],
   outForDelivery: [],
-  paid:           [],
-  delivered:      [],
+  paid: [],
+  delivered: [],
+  cancelled: [],
+  rejected: [],
 };
 
 // Statuses delivery personnel are permitted to transition to
 const DELIVERY_TRANSITIONS: Record<string, string[]> = {
-  pending:        ["seen"],
-  placed:         ["seen"],
-  received:       ["seen"],
-  preparing:      ["seen"],
+  pending: ["seen"],
+  placed: ["seen"],
+  received: ["seen"],
+  preparing: ["seen"],
   readyForPickup: ["seen"],
-  seen:           ["inProgress", "outForDelivery"],
-  inProgress:     ["outForDelivery"],
+  seen: ["inProgress", "outForDelivery"],
+  inProgress: ["outForDelivery"],
   outForDelivery: ["paid"],
-  paid:           ["delivered"],
-  delivered:      [],
+  paid: ["delivered"],
+  delivered: [],
+  cancelled: [],
+  rejected: [],
 };
 
 export const isValidStatus = (status: string): status is OrderStatus =>

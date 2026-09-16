@@ -14,6 +14,28 @@ const payoutSchema = new mongoose.Schema({
     serviceFeeShare: { type: Number, default: 0 },
     mmFeeShare: { type: Number, default: 0 },
     staticFeeShare: { type: Number, default: 0 },
+    gasFeeShare: { type: Number, default: 0 },
+    wellnessFeeShare: { type: Number, default: 0 },
+    shopOrders: {
+      count: { type: Number, default: 0 },
+      earnings: { type: Number, default: 0 },
+    },
+    mobileMoneyTransactions: {
+      count: { type: Number, default: 0 },
+      earnings: { type: Number, default: 0 },
+    },
+    staticOrders: {
+      count: { type: Number, default: 0 },
+      earnings: { type: Number, default: 0 },
+    },
+    gasOrders: {
+      count: { type: Number, default: 0 },
+      earnings: { type: Number, default: 0 },
+    },
+    wellnessOrders: {
+      count: { type: Number, default: 0 },
+      earnings: { type: Number, default: 0 },
+    },
   },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
@@ -23,6 +45,8 @@ payoutSchema.pre("save", function (next) {
   (this as any).updatedAt = new Date();
   next();
 });
+
+payoutSchema.index({ deliveryPersonnel: 1, weekStart: 1 }, { unique: true });
 
 const Payout = mongoose.model("Payout", payoutSchema);
 export default Payout;

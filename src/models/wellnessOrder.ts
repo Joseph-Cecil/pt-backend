@@ -33,7 +33,10 @@ export interface WellnessOrderDocument extends Document {
   subtotal: number;
   deliveryFee: number;
   totalAmount: number;
+  user?: mongoose.Types.ObjectId;
+  deliveryPersonnel?: mongoose.Types.ObjectId;
   trackingId: string;
+  hiddenFromHistory?: boolean;
   status: WellnessOrderStatus;
   statusHistory: WellnessStatusHistoryEntry[];
   createdAt: Date;
@@ -76,7 +79,12 @@ const wellnessOrderSchema = new Schema<WellnessOrderDocument>(
     subtotal: { type: Number, required: true },
     deliveryFee: { type: Number, required: true },
     totalAmount: { type: Number, required: true },
+    // Set when the order is placed by a signed-in customer, so it can appear in
+    // their order list and they can be notified. Anonymous orders leave it null.
+    user: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    deliveryPersonnel: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
     trackingId: { type: String, required: true, unique: true, index: true },
+    hiddenFromHistory: { type: Boolean, default: false, index: true },
     status: {
       type: String,
       enum: ["pending", "processing", "packaging", "dispatched", "delivered", "cancelled"],

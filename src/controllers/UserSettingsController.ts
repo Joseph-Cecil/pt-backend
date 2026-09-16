@@ -72,6 +72,18 @@ export const updateUserSettings = async (req: Request, res: Response) => {
             if (updates.language) {
                 settings.language = updates.language;
             }
+            if (updates.channels) {
+                settings.set("channels", {
+                    ...(settings.get("channels") || {}),
+                    ...updates.channels,
+                });
+            }
+            if (typeof updates.dataSaver === "boolean") {
+                settings.set("dataSaver", updates.dataSaver);
+            }
+            if (typeof updates.hideWellnessOrders === "boolean") {
+                settings.set("hideWellnessOrders", updates.hideWellnessOrders);
+            }
         }
 
         await settings.save();

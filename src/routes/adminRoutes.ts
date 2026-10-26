@@ -15,6 +15,11 @@ import AdminController, {
   patchRiderOnboardingStatus,
 } from "../controllers/AdminController";
 import { authenticate, authorize } from "../middleware/auth";
+import {
+  listWhatsAppOutbound,
+  retryWhatsAppOutbound,
+  flushWhatsAppQueue,
+} from "../controllers/WhatsAppAdminController";
 
 const router = express.Router();
 
@@ -50,5 +55,14 @@ router.patch(
   toggleShopPayoutPaid
 );
 router.post("/payouts/approve-monday", authenticate, authorize("superadmin"), approveMondayPayouts);
+
+router.get("/whatsapp/outbound", authenticate, authorize("superadmin"), listWhatsAppOutbound);
+router.post(
+  "/whatsapp/outbound/:id/retry",
+  authenticate,
+  authorize("superadmin"),
+  retryWhatsAppOutbound
+);
+router.post("/whatsapp/flush", authenticate, authorize("superadmin"), flushWhatsAppQueue);
 
 export default router;

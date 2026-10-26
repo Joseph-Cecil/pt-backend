@@ -1,34 +1,26 @@
 import mongoose from "mongoose";
 
 const settingsSchema = new mongoose.Schema({
-  // Percentage of delivery fee that goes to delivery personnel (for both shop and static orders)
-  deliveryFeePercentage: { type: Number, default: 60 }, 
-  
-  // Default delivery fee if not specified in an order
+  deliveryFeePercentage: { type: Number, default: 60 },
   defaultDeliveryFee: { type: Number, default: 5 },
-  
-  // Percentage of mobile money fee that goes to delivery personnel
   mobileMoneyFeeSharePercentage: { type: Number, default: 60 },
-
-  /** Weekly platform fee (GHS). Admin enforces payment by manually activating/deactivating shops. */
   weeklyShopFeeGhs: { type: Number, default: 50 },
-
-  /** Service-line delivery / agent fees (GHS) — editable in admin Payouts. */
   gasDeliveryFeeGhs: { type: Number, default: 10 },
   wellnessDeliveryFeeGhs: { type: Number, default: 15 },
   staticDeliveryFeeGhs: { type: Number, default: 8 },
   staticShoppingFeeGhs: { type: Number, default: 10 },
-  /** MoMo customer fee: percent of amount, with floor and cap. */
   momoFeePct: { type: Number, default: 3 },
   momoFeeFloorGhs: { type: Number, default: 1 },
   momoFeeCapGhs: { type: Number, default: 20 },
-  
-  // Keeping these for backward compatibility
+  /**
+   * Cross-area delivery fees (GHS), keyed "fromSlug:toSlug".
+   * Same-area uses defaultDeliveryFee. Missing keys fall back to launchGeo matrix.
+   */
+  crossAreaFeesGhs: { type: Map, of: Number, default: {} },
   serviceFeePercentage: { type: Number, default: 60 },
   defaultServiceFeePercent: { type: Number, default: 0 },
-  
   effectiveFrom: { type: Date, default: Date.now },
-  updatedAt: { type: Date, default: Date.now }
+  updatedAt: { type: Date, default: Date.now },
 });
 
 settingsSchema.pre("save", function (next) {

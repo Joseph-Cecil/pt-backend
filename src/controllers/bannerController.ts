@@ -52,8 +52,14 @@ export const getBannerConfig = async (req: Request, res: Response) => {
 export const getDeliveryConfig = async (_req: Request, res: Response) => {
   try {
     const { resolveServiceFeeConfig } = await import("../services/serviceFees");
-    const { FEE_MIN_GHS, FEE_MAX_GHS } = await import("../utils/deliveryFees");
+    const {
+      FEE_MIN_GHS,
+      FEE_MAX_GHS,
+      resolveCrossAreaFeesGhs,
+    } = await import("../utils/deliveryFees");
+    const { LAUNCH_AREAS } = await import("../config/launchGeo");
     const fees = await resolveServiceFeeConfig();
+    const crossAreaFeesGhs = await resolveCrossAreaFeesGhs();
     return res.json({
       baseDeliveryFeeGhs: fees.shopDeliveryFeeGhs,
       feeMinGhs: FEE_MIN_GHS,
@@ -65,6 +71,8 @@ export const getDeliveryConfig = async (_req: Request, res: Response) => {
       momoFeePct: fees.momoFeePct,
       momoFeeFloorGhs: fees.momoFeeFloorGhs,
       momoFeeCapGhs: fees.momoFeeCapGhs,
+      crossAreaFeesGhs,
+      areas: LAUNCH_AREAS.map((a) => ({ slug: a.slug, name: a.name })),
     });
   } catch (error) {
     console.error("getDeliveryConfig error", error);

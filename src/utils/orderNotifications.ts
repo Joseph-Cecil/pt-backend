@@ -215,6 +215,15 @@ const sendNotificationAndEmail = async (
     } catch (e) {
       console.error("   ❌ Failed to notify superadmins:", e);
     }
+
+    try {
+      const { notifyNewRestaurantOrderWhatsApp } = await import(
+        "../services/whatsappStaffNotify"
+      );
+      await notifyNewRestaurantOrderWhatsApp(order, restaurant);
+    } catch (e) {
+      console.error("   ❌ WhatsApp new-order enqueue failed:", e);
+    }
   
     const results = await Promise.allSettled(notifications);
     const successful = results.filter(r => r.status === 'fulfilled').length;
@@ -300,6 +309,15 @@ const sendNotificationAndEmail = async (
       console.error("   ❌ Failed to notify superadmins:", e);
     }
   
+    try {
+      const { notifyNewServiceJobWhatsApp } = await import(
+        "../services/whatsappStaffNotify"
+      );
+      await notifyNewServiceJobWhatsApp(staticOrder, "static");
+    } catch (e) {
+      console.error("   ❌ WhatsApp static new-order enqueue failed:", e);
+    }
+
     const results = await Promise.allSettled(notifications);
     const successful = results.filter(r => r.status === 'fulfilled').length;
     console.log(`\n📊 Notification summary: ${successful}/${notifications.length} sent (Push + Email)\n`);
@@ -388,6 +406,15 @@ const sendNotificationAndEmail = async (
       console.error("   ❌ Failed to notify superadmins:", e);
     }
   
+    try {
+      const { notifyNewServiceJobWhatsApp } = await import(
+        "../services/whatsappStaffNotify"
+      );
+      await notifyNewServiceJobWhatsApp(momoRequest, "momo");
+    } catch (e) {
+      console.error("   ❌ WhatsApp MoMo new-order enqueue failed:", e);
+    }
+
     const results = await Promise.allSettled(notifications);
     const successful = results.filter(r => r.status === 'fulfilled').length;
     console.log(`\n📊 Notification summary: ${successful}/${notifications.length} sent (Push + Email)\n`);
@@ -477,10 +504,18 @@ export const sendStatusUpdateNotifications = async (
   try {
     const { notifyOrderWhatsAppStatus, notifyMomoAssignedWhatsApp } =
       await import("../services/whatsappOrderHooks");
+    const { notifyStaffOrderStatusWhatsApp } = await import(
+      "../services/whatsappStaffNotify"
+    );
+
     if (orderType === "restaurant_order" || orderType === "static_order") {
       await notifyOrderWhatsAppStatus(order, order.status);
-    } else if (orderType === "momo_request" && order.status === "assigned") {
-      await notifyMomoAssignedWhatsApp(order);
+      await notifyStaffOrderStatusWhatsApp(order, order.status, orderType);
+    } else if (orderType === "momo_request") {
+      if (order.status === "assigned") {
+        await notifyMomoAssignedWhatsApp(order);
+      }
+      await notifyStaffOrderStatusWhatsApp(order, order.status, orderType);
     }
   } catch (e) {
     console.error("   ❌ WhatsApp status enqueue failed:", e);

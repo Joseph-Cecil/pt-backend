@@ -15,10 +15,12 @@ test("wellness preview never includes item names", () => {
 
 test("shop status maps to Meta template names", () => {
   assert.equal(templateForShopStatus("received"), "ago_order_accepted");
+  assert.equal(templateForShopStatus("preparing"), "ago_order_preparing");
+  assert.equal(templateForShopStatus("readyForPickup"), "ago_order_ready");
   assert.equal(templateForShopStatus("seen"), "ago_rider_assigned");
   assert.equal(templateForShopStatus("outForDelivery"), "ago_on_the_road");
+  assert.equal(templateForShopStatus("paid"), "ago_order_paid");
   assert.equal(templateForShopStatus("delivered"), "ago_delivered");
-  assert.equal(templateForShopStatus("preparing"), null);
 });
 
 test("shop status preview uses short order code", () => {

@@ -1,6 +1,7 @@
 import express from "express";
 import DeliveryController from "../controllers/DeliveryController";
 import OrderController from "../controllers/OrderController";
+import * as RemittanceController from "../controllers/RemittanceController";
 import { authenticate, authorize } from "../middleware/auth";
 
 const router = express.Router();
@@ -33,5 +34,8 @@ router.patch(
 router.get("/personnel", authenticate, authorize("superadmin"), DeliveryController.listDeliveryPersonnel);
 router.get("/payout/weekly", authenticate, authorize("delivery", "superadmin"), DeliveryController.getMyWeeklyPayout);
 router.get("/payout/history", authenticate, authorize("delivery", "superadmin"), DeliveryController.getMyPayoutHistory);
+
+router.get("/remittance", authenticate, authorize("delivery"), RemittanceController.getMyRemittance);
+router.post("/remittance", authenticate, authorize("delivery"), RemittanceController.submitMyRemittance);
 
 export default router;

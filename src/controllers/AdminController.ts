@@ -252,7 +252,13 @@ export const getSettings = async (_req: Request, res: Response) => {
     if (!settings) {
       settings = await Settings.create({});
     }
-    return res.json(settings);
+    const { resolveCrossAreaFeesGhs } = await import("../utils/deliveryFees");
+    const { LAUNCH_AREAS } = await import("../config/launchGeo");
+    return res.json({
+      ...settings.toObject(),
+      crossAreaFeesGhs: await resolveCrossAreaFeesGhs(),
+      launchAreas: LAUNCH_AREAS.map((a) => ({ slug: a.slug, name: a.name })),
+    });
   } catch (e) {
     console.log(e);
     return res.status(500).json({ message: "unable to get settings" });
@@ -276,6 +282,7 @@ export const updateSettings = async (req: Request, res: Response) => {
       momoFeePct,
       momoFeeFloorGhs,
       momoFeeCapGhs,
+      crossAreaFeesGhs,
     } = req.body as any;
     let settings = await Settings.findOne();
     if (!settings) settings = new Settings({});
@@ -302,6 +309,19 @@ export const updateSettings = async (req: Request, res: Response) => {
         settings.set(key, val);
       }
     }
+    if (crossAreaFeesGhs && typeof crossAreaFeesGhs === "object" && !Array.isArray(crossAreaFeesGhs)) {
+      const { FEE_MIN_GHS, FEE_MAX_GHS } = await import("../utils/deliveryFees");
+      const cleaned = new Map<string, number>();
+      for (const [k, v] of Object.entries(crossAreaFeesGhs as Record<string, unknown>)) {
+        if (typeof k !== "string" || !k.includes(":")) continue;
+        const [from, to] = k.split(":");
+        if (!from || !to || from === to) continue;
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < FEE_MIN_GHS || n > FEE_MAX_GHS) continue;
+        cleaned.set(k, Math.round(n * 100) / 100);
+      }
+      settings.set("crossAreaFeesGhs", cleaned);
+    }
     if (effectiveFrom) settings.effectiveFrom = new Date(effectiveFrom);
     await settings.save();
 
@@ -312,7 +332,12 @@ export const updateSettings = async (req: Request, res: Response) => {
       ip: req.ip,
     });
 
-    return res.json(settings);
+    const { resolveCrossAreaFeesGhs } = await import("../utils/deliveryFees");
+    const json = settings.toObject();
+    return res.json({
+      ...json,
+      crossAreaFeesGhs: await resolveCrossAreaFeesGhs(),
+    });
   } catch (e) {
     console.log(e);
     return res.status(500).json({ message: "unable to update settings" });

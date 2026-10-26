@@ -5,7 +5,8 @@ import User from "../models/user";
 import WhatsAppConversation from "../models/whatsappConversation";
 import { generateTrackingId } from "../utils/tracking";
 import { toE164Gh, phoneLookupVariants } from "../utils/phone";
-import { enqueueWhatsApp, enqueueWhatsAppText } from "./whatsappOutbound";
+import { enqueueWhatsAppText } from "./whatsappOutbound";
+import { applyRestaurantOrderStatus } from "./whatsappOrderActions";
 import { logger } from "../utils/logger";
 
 const digitsToE164 = (fromDigits: string): string | null => {
@@ -22,15 +23,82 @@ const findUserByPhone = async (e164: string) => {
 
 const orderCodeSuffix = (code: string) => {
   const cleaned = code.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
-  // AGO4821 / 4821 / last 4–6 of ObjectId hex
   const m = cleaned.match(/(?:AGO)?([A-F0-9]{4,8})$/i);
   return (m?.[1] || cleaned).slice(-6);
 };
 
+const findShopOrder = async (restaurantId: unknown, suffix: string) => {
+  const candidates = await Order.find({
+    restaurant: restaurantId,
+    status: {
+      $in: [
+        "pending",
+        "placed",
+        "received",
+        "preparing",
+        "readyForPickup",
+        "seen",
+        "inProgress",
+        "outForDelivery",
+        "paid",
+      ],
+    },
+  })
+    .sort({ createdAt: -1 })
+    .limit(50);
+
+  return candidates.find((o) =>
+    String(o._id).toUpperCase().endsWith(suffix.toUpperCase())
+  );
+};
+
+const findRiderOrder = async (riderId: unknown, suffix: string) => {
+  const candidates = await Order.find({
+    deliveryPersonnel: riderId,
+    status: {
+      $in: [
+        "pending",
+        "placed",
+        "received",
+        "preparing",
+        "readyForPickup",
+        "seen",
+        "inProgress",
+        "outForDelivery",
+        "paid",
+      ],
+    },
+  })
+    .sort({ createdAt: -1 })
+    .limit(50);
+
+  return candidates.find((o) =>
+    String(o._id).toUpperCase().endsWith(suffix.toUpperCase())
+  );
+};
+
+const vendorStatusMap: Record<string, string> = {
+  A: "received",
+  R: "rejected",
+  C: "preparing",
+  K: "readyForPickup",
+};
+
+const riderStatusMap: Record<string, string> = {
+  S: "seen",
+  O: "outForDelivery",
+  P: "paid",
+  D: "delivered",
+};
+
 /**
- * Vendor: "A AGO4821" / "R 4821" — must match whatsappNumber + restaurant ownership + order code.
+ * Vendor: "A AGO4821" accept, "R 4821" reject, "C 4821" cooking, "K 4821" ready.
  */
-const handleVendorAR = async (e164: string, letter: "A" | "R", codeRaw: string) => {
+const handleVendorCommand = async (
+  e164: string,
+  letter: keyof typeof vendorStatusMap,
+  codeRaw: string
+) => {
   const user = await findUserByPhone(e164);
   if (!user || user.role !== "shop_owner") {
     await enqueueWhatsAppText({
@@ -52,16 +120,7 @@ const handleVendorAR = async (e164: string, letter: "A" | "R", codeRaw: string) 
   }
 
   const suffix = orderCodeSuffix(codeRaw);
-  const candidates = await Order.find({
-    restaurant: restaurant._id,
-    status: { $in: ["pending", "placed"] },
-  })
-    .sort({ createdAt: -1 })
-    .limit(40);
-
-  const order = candidates.find((o) =>
-    String(o._id).toUpperCase().endsWith(suffix.toUpperCase())
-  );
+  const order = await findShopOrder(restaurant._id, suffix);
 
   if (!order) {
     await enqueueWhatsAppText({
@@ -72,35 +131,105 @@ const handleVendorAR = async (e164: string, letter: "A" | "R", codeRaw: string) 
     return;
   }
 
-  if (letter === "A") {
-    order.status = "received" as any;
-    order.set("channel", order.get("channel") || "whatsapp");
-    await order.save();
+  const newStatus = vendorStatusMap[letter];
+  const result = await applyRestaurantOrderStatus({
+    order,
+    newStatus,
+    actor: "shop_owner",
+    userId: user._id,
+    note:
+      letter === "R"
+        ? "Rejected via WhatsApp"
+        : `Vendor WhatsApp command ${letter} ${suffix}`,
+  });
+
+  if (!result.ok) {
     await enqueueWhatsAppText({
       toE164: e164,
-      text: `Accepted order …${suffix}. Customer go get a status message.`,
+      text: result.error,
       relatedOrderId: String(order._id),
       relatedKind: "shop",
     });
-    // Customer status template is fired from notification helper when status updates elsewhere;
-    // fire here too so WhatsApp-only accepts still notify.
-    const { notifyOrderWhatsAppStatus } = await import("./whatsappOrderHooks");
-    await notifyOrderWhatsAppStatus(order, "received");
-  } else {
-    order.set("rejection", {
-      rejectedAt: new Date(),
-      reason: "Rejected via WhatsApp",
-      rejectedBy: user._id,
-    });
-    order.status = "cancelled" as any;
-    await order.save();
-    await enqueueWhatsAppText({
-      toE164: e164,
-      text: `Rejected order …${suffix}.`,
-      relatedOrderId: String(order._id),
-      relatedKind: "shop",
-    });
+    return;
   }
+
+  const labels: Record<string, string> = {
+    received: "accepted",
+    rejected: "rejected",
+    preparing: "marked cooking",
+    readyForPickup: "marked ready for pickup",
+  };
+
+  await enqueueWhatsAppText({
+    toE164: e164,
+    text: `Order …${suffix} ${labels[newStatus] || newStatus}. Customer and team go get updates.`,
+    relatedOrderId: String(order._id),
+    relatedKind: "shop",
+  });
+};
+
+/**
+ * Rider: "S 4821" at shop, "O 4821" out, "P 4821" paid, "D 4821" delivered.
+ */
+const handleRiderCommand = async (
+  e164: string,
+  letter: keyof typeof riderStatusMap,
+  codeRaw: string
+) => {
+  const user = await findUserByPhone(e164);
+  if (!user || user.role !== "delivery") {
+    await enqueueWhatsAppText({
+      toE164: e164,
+      text: "This WhatsApp is not linked to a rider account. Sign in on the app first.",
+      relatedKind: "other",
+    });
+    return;
+  }
+
+  const suffix = orderCodeSuffix(codeRaw);
+  const order = await findRiderOrder(user._id, suffix);
+
+  if (!order) {
+    await enqueueWhatsAppText({
+      toE164: e164,
+      text: `No assigned delivery ending ${suffix}. Check the code and try again.`,
+      relatedKind: "other",
+    });
+    return;
+  }
+
+  const newStatus = riderStatusMap[letter];
+  const result = await applyRestaurantOrderStatus({
+    order,
+    newStatus,
+    actor: "delivery",
+    userId: user._id,
+    note: `Rider WhatsApp command ${letter} ${suffix}`,
+  });
+
+  if (!result.ok) {
+    await enqueueWhatsAppText({
+      toE164: e164,
+      text: result.error,
+      relatedOrderId: String(order._id),
+      relatedKind: "shop",
+    });
+    return;
+  }
+
+  const labels: Record<string, string> = {
+    seen: "marked at shop",
+    outForDelivery: "out for delivery",
+    paid: "marked paid",
+    delivered: "delivered",
+  };
+
+  await enqueueWhatsAppText({
+    toE164: e164,
+    text: `Order …${suffix} ${labels[newStatus] || newStatus}.`,
+    relatedOrderId: String(order._id),
+    relatedKind: "shop",
+  });
 };
 
 const handleQuoteReply = async (e164: string, accept: boolean) => {
@@ -238,10 +367,23 @@ export const processInboundWhatsApp = async (opts: {
   }
 
   const text = opts.text.trim();
-  const ar = text.match(/^\s*([AaRr])\s+([A-Za-z0-9-]{3,20})\s*$/);
-  if (ar) {
-    await handleVendorAR(e164, ar[1].toUpperCase() as "A" | "R", ar[2]);
-    return;
+
+  const vendorCmd = text.match(/^\s*([AaRrCcKk])\s+([A-Za-z0-9-]{3,20})\s*$/);
+  if (vendorCmd) {
+    const letter = vendorCmd[1].toUpperCase() as keyof typeof vendorStatusMap;
+    if (vendorStatusMap[letter]) {
+      await handleVendorCommand(e164, letter, vendorCmd[2]);
+      return;
+    }
+  }
+
+  const riderCmd = text.match(/^\s*([SsOoPpDd])\s+([A-Za-z0-9-]{3,20})\s*$/);
+  if (riderCmd) {
+    const letter = riderCmd[1].toUpperCase() as keyof typeof riderStatusMap;
+    if (riderStatusMap[letter]) {
+      await handleRiderCommand(e164, letter, riderCmd[2]);
+      return;
+    }
   }
 
   if (/^\s*1\s*$/.test(text)) {

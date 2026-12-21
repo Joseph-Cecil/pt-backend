@@ -92,7 +92,7 @@ export const setOnline = async (req: Request, res: Response) => {
 export const getRiderMe = async (req: Request, res: Response) => {
   try {
     const user = await User.findById(req.userId).select(
-      "name phoneNumber areaName zone isOnline onboardingStatus documents guarantor firstWeekGuarantee role"
+      "name phoneNumber areaName zone isOnline onboardingStatus documents guarantor firstWeekGuarantee role isBinCollector"
     );
     if (!user) return res.status(404).json({ message: "Not found" });
     return res.json(user);

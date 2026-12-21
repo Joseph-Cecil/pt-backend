@@ -5,6 +5,7 @@ import {
   createBinRequest,
   listBinPartners,
   listBinRequests,
+  listCollectorBinFees,
   listCollectorBinJobs,
   listMyBinRequests,
   quoteBinFee,
@@ -44,6 +45,12 @@ router.get(
   authenticate,
   authorize("delivery", "superadmin"),
   listCollectorBinJobs
+);
+router.get(
+  "/collector/fees",
+  authenticate,
+  authorize("delivery", "superadmin"),
+  listCollectorBinFees
 );
 
 router.get(

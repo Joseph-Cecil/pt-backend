@@ -335,6 +335,10 @@ export const updateSettings = async (req: Request, res: Response) => {
     }
     if (effectiveFrom) settings.effectiveFrom = new Date(effectiveFrom);
     await settings.save();
+    if (typeof weeklyShopFeeGhs === "number" && weeklyShopFeeGhs !== (before as any).weeklyShopFeeGhs) {
+      const { repriceCurrentWeekShopFees } = await import("../services/platformLedgers");
+      await repriceCurrentWeekShopFees();
+    }
 
     logAdminAction({
       actor: req.userId,

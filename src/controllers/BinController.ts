@@ -298,6 +298,21 @@ export const upsertBinPartner = async (req: Request, res: Response) => {
   }
 };
 
+/** What this collector owes Ago each week (platform fee on collected bins). */
+export const listCollectorBinFees = async (req: Request, res: Response) => {
+  try {
+    const me = await User.findById((req as any).userId);
+    if (!me?.get("isBinCollector")) {
+      return res.status(403).json({ message: "Not a bin collector" });
+    }
+    const { listCollectorBinFees: list } = await import("../services/platformLedgers");
+    return res.json(await list(me._id as any));
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed" });
+  }
+};
+
 /** Collector inbox — trained riders only. */
 export const listCollectorBinJobs = async (req: Request, res: Response) => {
   try {

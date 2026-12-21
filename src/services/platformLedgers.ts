@@ -61,13 +61,23 @@ export const resolveLedgerRates = async () => {
 /* Shelf fees                                                          */
 /* ------------------------------------------------------------------ */
 
-/**
- * Create the week's shelf-fee charge for every verified, enabled shop.
- * Existing rows keep their amount so a later fee change never rewrites history.
- */
+/** A fee change re-prices the current week's unpaid charges; paid and past weeks keep their amount. */
+export const repriceCurrentWeekShopFees = async () => {
+  const { start } = getMondaySundayRange();
+  const { weeklyShopFeeGhs } = await resolveLedgerRates();
+  await ShopFeeCharge.updateMany(
+    { weekStart: start, isPaid: false, amountGhs: { $ne: weeklyShopFeeGhs } },
+    { $set: { amountGhs: weeklyShopFeeGhs } }
+  );
+};
+
+/** Create the week's shelf-fee charge for every verified, enabled shop. */
 export const chargeShopFeesForWeek = async (weekStart?: Date) => {
   const { start, end } = getMondaySundayRange(weekStart || new Date());
   const { weeklyShopFeeGhs } = await resolveLedgerRates();
+  if (start.getTime() === getMondaySundayRange().start.getTime()) {
+    await repriceCurrentWeekShopFees();
+  }
   const shops = await Restaurant.find({ verified: true, disabled: { $ne: true } }).select("_id");
   if (shops.length > 0 && weeklyShopFeeGhs > 0) {
     await ShopFeeCharge.bulkWrite(
@@ -140,6 +150,18 @@ export const upsertBinFeesForWeek = async (start: Date, end: Date) => {
       { upsert: true }
     );
   }
+};
+
+/** Collector's own platform-fee sheet, current week refreshed. */
+export const listCollectorBinFees = async (userId: mongoose.Types.ObjectId, limit = 8) => {
+  const { start, end } = getMondaySundayRange();
+  await upsertBinFeesForWeek(start, end);
+  const { binPlatformFeePct } = await resolveLedgerRates();
+  const fees = await BinPlatformFee.find({ collectorKey: `user:${userId}` })
+    .sort({ weekStart: -1 })
+    .limit(limit)
+    .lean();
+  return { feePct: binPlatformFeePct, fees };
 };
 
 /* ------------------------------------------------------------------ */

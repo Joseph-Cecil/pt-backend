@@ -1,5 +1,7 @@
 /**
- * Bin / garbage collection fees (₵5–30 band).
+ * Bin / garbage collection booking fees (₵5–30 band).
+ * This is Ago's booking fee, split with the collector via binPlatformFeePercentage.
+ * The collector's gate price for taking the bin is charged separately on arrival.
  * Server is source of truth — keep frontend display in sync via GET /api/bin/quote.
  */
 export const BIN_FEE_MIN_GHS = 5;
@@ -7,11 +9,15 @@ export const BIN_FEE_MAX_GHS = 30;
 
 export type BinLoadType = "bags" | "full_skip";
 
+export type BinWindow = "morning" | "afternoon" | "evening";
+
 export type BinQuoteInput = {
   loadType: BinLoadType;
   bagCount?: number;
-  /** Same-day / urgent window adds a small surcharge. */
-  window?: "morning" | "afternoon" | "evening" | "missed_us";
+  /** "missed_us" is accepted from older clients and treated as missedUs. */
+  window?: BinWindow | "missed_us";
+  /** Municipal truck skipped them — urgent catch-up pickup. */
+  missedUs?: boolean;
 };
 
 export const quoteBinFeeGhs = (input: BinQuoteInput): number => {
@@ -28,8 +34,8 @@ export const quoteBinFeeGhs = (input: BinQuoteInput): number => {
     else fee = 24;
   }
 
-  if (input.window === "missed_us") fee += 3;
-  else if (input.window === "evening") fee += 2;
+  if (input.missedUs || input.window === "missed_us") fee += 3;
+  if (input.window === "evening") fee += 2;
 
   return Math.min(BIN_FEE_MAX_GHS, Math.max(BIN_FEE_MIN_GHS, fee));
 };

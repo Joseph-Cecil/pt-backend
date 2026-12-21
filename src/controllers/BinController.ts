@@ -4,7 +4,7 @@ import { z } from "zod";
 import BinRequest, { BIN_STATUSES } from "../models/binRequest";
 import BinCollectorPartner from "../models/binCollectorPartner";
 import User from "../models/user";
-import { quoteBinFeeGhs } from "../config/binFees";
+import { quoteBinFeeGhs, type BinWindow } from "../config/binFees";
 import { generateTrackingId } from "../utils/tracking";
 import { toE164Gh } from "../utils/phone";
 import {
@@ -23,22 +23,31 @@ const createSchema = z.object({
   preferredWindow: z
     .enum(["morning", "afternoon", "evening", "missed_us"])
     .optional(),
+  missedUs: z.boolean().optional(),
   notes: z.string().max(500).optional(),
   channel: z.enum(["app", "whatsapp", "handler"]).optional(),
 });
 
+const BIN_WINDOWS: BinWindow[] = ["morning", "afternoon", "evening"];
+
+/** Older clients sent "missed_us" as a window; split it into window + flag. */
+const normalizeWindow = (raw: unknown, missedUs?: boolean) => {
+  const w = String(raw || "morning");
+  return {
+    window: (BIN_WINDOWS as string[]).includes(w) ? (w as BinWindow) : "morning",
+    missedUs: Boolean(missedUs) || w === "missed_us",
+  };
+};
+
 export const quoteBinFee = async (req: Request, res: Response) => {
   const loadType = req.query.loadType === "full_skip" ? "full_skip" : "bags";
   const bagCount = Number(req.query.bagCount) || 1;
-  const window = String(req.query.window || "morning") as any;
-  const feeGhs = quoteBinFeeGhs({
-    loadType,
-    bagCount,
-    window: ["morning", "afternoon", "evening", "missed_us"].includes(window)
-      ? window
-      : "morning",
-  });
-  return res.json({ feeGhs, loadType, bagCount, window });
+  const { window, missedUs } = normalizeWindow(
+    req.query.window,
+    req.query.missedUs === "true" || req.query.missedUs === "1"
+  );
+  const feeGhs = quoteBinFeeGhs({ loadType, bagCount, window, missedUs });
+  return res.json({ feeGhs, loadType, bagCount, window, missedUs });
 };
 
 export const createBinRequest = async (req: Request, res: Response) => {
@@ -54,10 +63,12 @@ export const createBinRequest = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "How many bags?" });
     }
 
+    const { window, missedUs } = normalizeWindow(data.preferredWindow, data.missedUs);
     const feeGhs = quoteBinFeeGhs({
       loadType: data.loadType,
       bagCount: data.bagCount,
-      window: data.preferredWindow || "morning",
+      window,
+      missedUs,
     });
 
     const localPhone =
@@ -72,7 +83,8 @@ export const createBinRequest = async (req: Request, res: Response) => {
       gatePhotoUrl: data.gatePhotoUrl || null,
       loadType: data.loadType,
       bagCount: data.loadType === "full_skip" ? 1 : data.bagCount || 1,
-      preferredWindow: data.preferredWindow || "morning",
+      preferredWindow: window,
+      missedUs,
       notes: data.notes || "",
       feeGhs,
       status: "pending",

@@ -1,8 +1,9 @@
 import mongoose from "mongoose";
 
 /**
- * Weekly platform fee a bin collector owes Ago. Collectors keep the bin fees
- * customers pay them and remit feePct of the week's gross.
+ * Weekly share of booking fees a bin collector owes Ago. Collectors take the booking
+ * fee from the customer and remit feePct of the week's gross; their own gate price is
+ * outside this ledger.
  * collectorKey is "user:<id>" or "partner:<id>" so app users and external
  * partners share one unique index.
  */

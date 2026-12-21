@@ -5,7 +5,7 @@ const settingsSchema = new mongoose.Schema({
   defaultDeliveryFee: { type: Number, default: 5 },
   mobileMoneyFeeSharePercentage: { type: Number, default: 60 },
   weeklyShopFeeGhs: { type: Number, default: 50 },
-  binPlatformFeePercentage: { type: Number, default: 5 },
+  binPlatformFeePercentage: { type: Number, default: 70 },
   handlerSharePercentage: { type: Number, default: 10 },
   gasDeliveryFeeGhs: { type: Number, default: 10 },
   wellnessDeliveryFeeGhs: { type: Number, default: 15 },

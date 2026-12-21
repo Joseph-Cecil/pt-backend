@@ -522,9 +522,9 @@ export const buildAdminFinance = async (
       grossGhs: binFees,
       riderShareGhs: binCollectorKeepGhs,
       platformShareGhs: binLedger.paidGhs,
-      note: `Collectors keep the fee and owe Ago ${round2(
+      note: `Booking fees only (collectors' gate price is theirs). Ago's share is ${round2(
         ledgerRates.binPlatformFeePct * 100
-      )}% weekly. Ago column = collected ₵${binLedger.paidGhs.toFixed(2)} of ₵${binLedger.totalGhs.toFixed(
+      )}%, owed weekly. Ago column = collected ₵${binLedger.paidGhs.toFixed(2)} of ₵${binLedger.totalGhs.toFixed(
         2
       )} owed (₵${binLedger.unpaidGhs.toFixed(2)} outstanding).`,
     },

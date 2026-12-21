@@ -85,8 +85,8 @@ export const notifyBinCollector = async (bin: any) => {
     const text =
       `Ago bin job ${bin.trackingId}\n` +
       `${bin.areaName} · ${bin.landmark}\n` +
-      `${load} · window ${bin.preferredWindow}\n` +
-      `Fee ₵${Number(bin.feeGhs).toFixed(2)} · call ${bin.phoneNumber}\n` +
+      `${load} · window ${bin.preferredWindow}${bin.missedUs ? " · truck missed them" : ""}\n` +
+      `Booking fee ₵${Number(bin.feeGhs).toFixed(2)} · add your gate price on arrival · call ${bin.phoneNumber}\n` +
       (bin.notes ? `Note: ${String(bin.notes).slice(0, 120)}\n` : "") +
       `Reply when collected.`;
 
@@ -122,7 +122,8 @@ export const notifyAllBinCollectorsNewRequest = async (bin: any) => {
         : `${bin.bagCount || 1} bag(s)`;
     const fee = Number(bin.feeGhs || 0).toFixed(2);
     const title = `New bin pickup · ${bin.areaName}`;
-    const body = `${bin.landmark} (${load}) — ₵${fee}. Open app to claim.`;
+    const urgent = bin.missedUs ? " · truck missed them" : "";
+    const body = `${bin.landmark} (${load}${urgent}) — booking ₵${fee} + your gate price. Open app to claim.`;
 
     await Promise.allSettled(
       collectors.map(async (c: any) => {
@@ -141,7 +142,7 @@ export const notifyAllBinCollectorsNewRequest = async (bin: any) => {
             text:
               `New Ago bin request ${bin.trackingId}\n` +
               `${bin.areaName} · ${bin.landmark}\n` +
-              `${load} · ₵${fee}\n` +
+              `${load}${urgent} · booking ₵${fee} + your gate price\n` +
               `Open the app to claim this pickup.`,
             relatedOrderId: String(bin._id),
             relatedKind: "other",

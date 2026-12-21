@@ -43,6 +43,8 @@ const binRequestSchema = new mongoose.Schema(
       enum: ["morning", "afternoon", "evening", "missed_us"],
       default: "morning",
     },
+    /** Municipal truck skipped them — urgent catch-up. */
+    missedUs: { type: Boolean, default: false },
     notes: { type: String, default: "" },
     feeGhs: { type: Number, required: true, min: 5, max: 30 },
     status: {

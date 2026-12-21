@@ -7,6 +7,7 @@ import Payout from "../models/payout";
 import GasOrder from "../models/gasOrder";
 import WellnessOrder from "../models/wellnessOrder";
 import StaticOrder from "../models/staticOrder";
+import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import { safeCaseInsensitiveRegex } from "../utils/regex";
 import { getMondaySundayRange, isAssignedTo } from "../utils/jobGuards";
 import { upsertRiderPayout, resolveRiderShareRates } from "../services/weeklyPayouts";
@@ -370,47 +371,59 @@ export const getTodayEarnings = async (req: Request, res: Response) => {
   const rates = await resolveRiderShareRates();
   const share = rates.deliverySharePct;
 
+  // Today estimate must mirror weeklyPayouts: every line's fee share + tips +
+  // MoMo fee share (previously only shop counted — static/gas/wellness trips
+  // showed ₵0). Fallbacks match payout aggregates.
+  const matchToday = { deliveryPersonnel: riderOid, updatedAt: { $gte: start, $lte: end } };
+  const feeAgg = (totalFees: unknown) => ({
+    $group: { _id: null, count: { $sum: 1 }, totalFees },
+  });
   const [todayShop] = await Order.aggregate([
-      {
-        $match: {
-          deliveryPersonnel: riderOid,
-          status: { $in: ["paid", "delivered"] },
-          updatedAt: { $gte: start, $lte: end },
-        },
-      },
+      { $match: { ...matchToday, status: { $in: ["paid", "delivered"] } } },
       {
         $group: {
           _id: null,
           count: { $sum: 1 },
-          totalFees: { $sum: { $ifNull: ["$deliveryFee", 0] } },
+          totalFees: { $sum: { $ifNull: ["$deliveryFee", rates.perOrderBaseFee] } },
           totalTips: { $sum: { $ifNull: ["$tipGhs", 0] } },
         },
       },
     ]);
+  const [todayStaticAgg] = await StaticOrder.aggregate([
+    { $match: { ...matchToday, status: { $in: ["paid", "delivered"] } } },
+    feeAgg({ $sum: { $ifNull: ["$quote.deliveryFeeGhs", rates.perOrderBaseFee] } }),
+  ]);
+  const [todayGasAgg] = await GasOrder.aggregate([
+    { $match: { ...matchToday, status: "delivered" } },
+    feeAgg({ $sum: { $ifNull: ["$deliveryFee", 10] } }),
+  ]);
+  const [todayWellnessAgg] = await WellnessOrder.aggregate([
+    { $match: { ...matchToday, status: "delivered" } },
+    feeAgg({ $sum: { $ifNull: ["$deliveryFee", 15] } }),
+  ]);
+  const [todayMomoAgg] = await MobileMoneyRequest.aggregate([
+    { $match: { ...matchToday, status: "completed" } },
+    feeAgg({ $sum: { $ifNull: ["$fee", 0] } }),
+  ]);
 
-    const todayStatic = await StaticOrder.countDocuments({
-      deliveryPersonnel: riderOid,
-      status: { $in: ["paid", "delivered"] },
-      updatedAt: { $gte: start, $lte: end },
-    });
-    const todayGas = await GasOrder.countDocuments({
-      deliveryPersonnel: riderOid,
-      status: "delivered",
-      updatedAt: { $gte: start, $lte: end },
-    });
-    const todayWellness = await WellnessOrder.countDocuments({
-      deliveryPersonnel: riderOid,
-      status: "delivered",
-      updatedAt: { $gte: start, $lte: end },
-    });
+  const todayStatic = todayStaticAgg?.count || 0;
+  const todayGas = todayGasAgg?.count || 0;
+  const todayWellness = todayWellnessAgg?.count || 0;
+  const todayMomo = todayMomoAgg?.count || 0;
 
-    const deliveryShareGhs =
-      Math.round(((todayShop?.totalFees || 0) * share) * 100) / 100;
-    const tipsGhs = Math.round((todayShop?.totalTips || 0) * 100) / 100;
-    const todayEstimate =
-      Math.round((deliveryShareGhs + tipsGhs) * 100) / 100;
-    const todayTrips =
-      (todayShop?.count || 0) + todayStatic + todayGas + todayWellness;
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const tipsGhs = round2(todayShop?.totalTips || 0);
+  const shopShareGhs = round2((todayShop?.totalFees || 0) * share);
+  const staticShareGhs = round2((todayStaticAgg?.totalFees || 0) * share);
+  const gasShareGhs = round2((todayGasAgg?.totalFees || 0) * share);
+  const wellnessShareGhs = round2((todayWellnessAgg?.totalFees || 0) * share);
+  const momoShareGhs = round2((todayMomoAgg?.totalFees || 0) * rates.mmSharePct);
+  const deliveryShareGhs = round2(
+    shopShareGhs + staticShareGhs + gasShareGhs + wellnessShareGhs
+  );
+  const todayEstimate = round2(deliveryShareGhs + momoShareGhs + tipsGhs);
+  const todayTrips =
+    (todayShop?.count || 0) + todayStatic + todayGas + todayWellness + todayMomo;
 
     const bd = (payout as any).breakdown || {};
     const weekTrips =
@@ -426,11 +439,20 @@ export const getTodayEarnings = async (req: Request, res: Response) => {
       todayTrips,
       todayTipsGhs: tipsGhs,
       todayDeliveryShareGhs: deliveryShareGhs,
+      todayMomoShareGhs: momoShareGhs,
       todayByLine: {
         shop: todayShop?.count || 0,
         static: todayStatic,
         gas: todayGas,
         wellness: todayWellness,
+        momo: todayMomo,
+      },
+      todayByLineEarnings: {
+        shop: round2(shopShareGhs + tipsGhs),
+        static: staticShareGhs,
+        gas: gasShareGhs,
+        wellness: wellnessShareGhs,
+        momo: momoShareGhs,
       },
       weekAmountDue: (payout as any).amountDue,
       weekIsPaid: payout.isPaid,

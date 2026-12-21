@@ -150,8 +150,10 @@ export const zonePerformance = async (riderIds: string[], since: Date) => {
     .sort((a, b) => b.delivered - a.delivered);
 };
 
-export const listHandlerRiders = async (handlerId: string) => {
-  return User.find({ role: "delivery", handlerId })
-    .select("_id name email phoneNumber areaName zone isOnline onboardingStatus createdAt")
+export const listHandlerRiders = async (handlerId?: string | null) => {
+  const filter: Record<string, unknown> = { role: "delivery" };
+  if (handlerId) filter.handlerId = handlerId;
+  return User.find(filter)
+    .select("_id name email phoneNumber areaName zone isOnline onboardingStatus createdAt handlerId")
     .sort({ name: 1 });
 };

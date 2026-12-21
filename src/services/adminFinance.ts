@@ -127,6 +127,42 @@ type EmployeeWeekRow = {
   };
 };
 
+/** Shop tips sit inside payout `shopOrders.earnings`; expose them separately. */
+const tipsByPersonnelInWeek = async (
+  personnelIds: string[],
+  start: Date,
+  end: Date
+): Promise<Map<string, number>> => {
+  const tips = new Map<string, number>();
+  if (personnelIds.length === 0) return tips;
+
+  const oids = personnelIds
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+  if (oids.length === 0) return tips;
+
+  const rows = await Order.aggregate([
+    {
+      $match: {
+        deliveryPersonnel: { $in: oids },
+        status: { $in: ["paid", "delivered"] },
+        updatedAt: { $gte: start, $lte: end },
+      },
+    },
+    {
+      $group: {
+        _id: "$deliveryPersonnel",
+        tips: { $sum: { $ifNull: ["$tipGhs", 0] } },
+      },
+    },
+  ]);
+
+  for (const row of rows) {
+    if (row?._id) tips.set(String(row._id), round2(Number(row.tips) || 0));
+  }
+  return tips;
+};
+
 /**
  * Per-week employee pay sheet — what to pay each rider for each Mon–Sun week
  * inside the finance period.
@@ -159,13 +195,20 @@ export const buildEmployeePayrollWeeks = async (start: Date, end: Date) => {
       byPersonnel.set(id, payout);
     }
 
+    const tipsByRider = await tipsByPersonnelInWeek(
+      Array.from(byPersonnel.keys()),
+      w.start,
+      w.end
+    );
+
     const employees: EmployeeWeekRow[] = Array.from(byPersonnel.values())
       .map((p: any) => {
         const person = p.deliveryPersonnel || {};
+        const personnelId = String(person._id || p.deliveryPersonnel);
         const b = p.breakdown || {};
         return {
           payoutId: String(p._id),
-          personnelId: String(person._id || p.deliveryPersonnel),
+          personnelId,
           name: person.name || "Rider",
           phone: person.phoneNumber || person.whatsappNumber || undefined,
           amountDueGhs: round2(Number(p.amountDue) || 0),
@@ -192,7 +235,7 @@ export const buildEmployeePayrollWeeks = async (start: Date, end: Date) => {
               count: Number(b.mobileMoneyTransactions?.count) || 0,
               earnings: round2(Number(b.mobileMoneyTransactions?.earnings) || 0),
             },
-            tipsInShopEarningsGhs: 0,
+            tipsInShopEarningsGhs: tipsByRider.get(personnelId) || 0,
           },
         };
       })
@@ -231,8 +274,9 @@ const splitFee = (gross: number, riderPct: number) => {
 };
 
 /**
- * Platform P&L for a period — Ago's money only (fees, ads, shelf fee estimate).
- * Vendor item sales are excluded from platform keep.
+ * Platform P&L for a period — Ago's money (fees, first-party goods, ads, shelf fee estimate).
+ * Shop / static vendor goods are pass-through and excluded from platform keep.
+ * Gas fill and wellness products are Ago catalogue sales (no COGS model yet).
  */
 export const buildAdminFinance = async (
   period: FinancePeriod = "week",
@@ -302,6 +346,19 @@ export const buildAdminFinance = async (
           _id: null,
           count: { $sum: 1 },
           fees: { $sum: { $ifNull: ["$deliveryFee", 0] } },
+          goods: {
+            $sum: {
+              $ifNull: [
+                "$subtotal",
+                {
+                  $subtract: [
+                    { $ifNull: ["$totalAmount", 0] },
+                    { $ifNull: ["$deliveryFee", 0] },
+                  ],
+                },
+              ],
+            },
+          },
         },
       },
     ]),
@@ -312,6 +369,19 @@ export const buildAdminFinance = async (
           _id: null,
           count: { $sum: 1 },
           fees: { $sum: { $ifNull: ["$deliveryFee", 0] } },
+          goods: {
+            $sum: {
+              $ifNull: [
+                "$subtotal",
+                {
+                  $subtract: [
+                    { $ifNull: ["$totalAmount", 0] },
+                    { $ifNull: ["$deliveryFee", 0] },
+                  ],
+                },
+              ],
+            },
+          },
         },
       },
     ]),
@@ -383,8 +453,8 @@ export const buildAdminFinance = async (
 
   const shop = shopAgg[0] || { count: 0, fees: 0, tips: 0, itemSales: 0 };
   const stat = staticAgg[0] || { count: 0, deliveryFees: 0, shoppingFees: 0 };
-  const gas = gasAgg[0] || { count: 0, fees: 0 };
-  const wellness = wellnessAgg[0] || { count: 0, fees: 0 };
+  const gas = gasAgg[0] || { count: 0, fees: 0, goods: 0 };
+  const wellness = wellnessAgg[0] || { count: 0, fees: 0, goods: 0 };
   const momo = momoAgg[0] || { count: 0, fees: 0 };
   const bin = binAgg[0] || { count: 0, fees: 0 };
   const ads = advertAgg[0] || { count: 0, revenue: 0 };
@@ -403,6 +473,9 @@ export const buildAdminFinance = async (
   const momoSplit = splitFee(Number(momo.fees) || 0, mmPct);
 
   const shoppingGross = round2(Number(stat.shoppingFees) || 0);
+  const gasGoods = round2(Number(gas.goods) || 0);
+  const wellnessGoods = round2(Number(wellness.goods) || 0);
+  const firstPartyGoodsGhs = round2(gasGoods + wellnessGoods);
   const tipsGhs = round2(Number(shop.tips) || 0);
   const adsRevenue = round2(Number(ads.revenue) || 0);
   const binFees = round2(Number(bin.fees) || 0);
@@ -442,12 +515,28 @@ export const buildAdminFinance = async (
       riderShareGhs: gasSplit.riderShareGhs,
       platformShareGhs: gasSplit.platformShareGhs,
     },
+    gasGoods: {
+      label: "Gas fill product cash",
+      count: gas.count,
+      grossGhs: gasGoods,
+      riderShareGhs: 0,
+      platformShareGhs: gasGoods,
+      note: "100% platform — fill amount remitted with the job. No COGS deducted.",
+    },
     wellnessDelivery: {
       label: "Wellness delivery fees",
       count: wellness.count,
       grossGhs: round2(Number(wellness.fees) || 0),
       riderShareGhs: wellnessSplit.riderShareGhs,
       platformShareGhs: wellnessSplit.platformShareGhs,
+    },
+    wellnessGoods: {
+      label: "Wellness product cash",
+      count: wellness.count,
+      grossGhs: wellnessGoods,
+      riderShareGhs: 0,
+      platformShareGhs: wellnessGoods,
+      note: "100% platform — catalogue goods remitted with the job. No COGS deducted.",
     },
     momoFees: {
       label: "MoMo service fees",
@@ -487,7 +576,9 @@ export const buildAdminFinance = async (
   // Vendor pass-through (info only)
   const vendorPassThrough = {
     shopItemSalesGhs: round2(Number(shop.itemSales) || 0),
-    note: "Paid to shops — not Ago revenue",
+    gasGoodsGhs: gasGoods,
+    wellnessGoodsGhs: wellnessGoods,
+    note: "Shop item sales are paid to vendors. Gas fill and wellness goods are Ago catalogue cash and are booked on the P&L lines above.",
   };
 
   const feeRiderShare = round2(
@@ -504,7 +595,9 @@ export const buildAdminFinance = async (
       staticDelSplit.platformShareGhs +
       shoppingGross +
       gasSplit.platformShareGhs +
+      gasGoods +
       wellnessSplit.platformShareGhs +
+      wellnessGoods +
       momoSplit.platformShareGhs +
       binFees +
       adsRevenue +
@@ -525,7 +618,12 @@ export const buildAdminFinance = async (
   const ridersUnpaidGhs = round2(Number(payouts.unpaidGhs) || 0);
   const ridersOwedLedgerGhs = round2(Number(payouts.owedGhs) || 0);
 
-  const ownerAfterRiderPaymentsGhs = round2(platformEntitlementGhs);
+  // Remit-all: riders hand over fees + tips + goods. Platform entitlement is
+  // already net of the rider fee split, so cash still held before Monday pay
+  // is entitlement + rider entitlement. Subtract amounts marked paid.
+  const ownerAfterRiderPaymentsGhs = round2(
+    platformEntitlementGhs + riderEntitlementGhs - ridersPaidGhs
+  );
 
   const payrollWeeks = await buildEmployeePayrollWeeks(start, end);
 
@@ -547,6 +645,7 @@ export const buildAdminFinance = async (
     },
     summary: {
       grossServiceFeesGhs: grossFeeRevenueGhs,
+      grossGoodsGhs: firstPartyGoodsGhs,
       platformEntitlementGhs,
       riderEntitlementGhs,
       feeRiderShareGhs: feeRiderShare,
@@ -554,9 +653,10 @@ export const buildAdminFinance = async (
       ridersPaidGhs,
       ridersUnpaidGhs,
       ridersOwedLedgerGhs,
-      ownerKeepGhs: ownerAfterRiderPaymentsGhs,
+      ownerKeepGhs: platformEntitlementGhs,
+      ownerAfterRiderPaymentsGhs,
       ownerKeepNote:
-        "Owner keep is Ago's share of fees + shopping fees + ads + accrued shelf fees. Rider pay is tracked under Pay employees by week.",
+        "Owner keep is Ago's P&L share: fee splits + gas/wellness goods + shopping fees + ads + accrued shelf fees. After rider payments is that keep plus rider entitlement still held, minus payouts marked paid.",
     },
     lines,
     vendorPassThrough,

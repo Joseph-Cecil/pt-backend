@@ -3,6 +3,7 @@ import Order from "../models/order";
 import StaticOrder from "../models/staticOrder";
 import GasOrder from "../models/gasOrder";
 import WellnessOrder from "../models/wellnessOrder";
+import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import User from "../models/user";
 import DailyRemittance from "../models/dailyRemittance";
 import Payout from "../models/payout";
@@ -28,7 +29,10 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export type RemittanceCompute = {
   expectedCollectedGhs: number;
   expectedRemitGhs: number;
+  /** Cash kept at EOD — always 0 under remit-all policy. */
   riderKeepGhs: number;
+  /** Fee share + tips earned today; paid Monday, NOT kept in cash. */
+  mondayDueGhs: number;
   tipsGhs: number;
   feeShareGhs: number;
   jobCount: number;
@@ -41,13 +45,21 @@ export type RemittanceCompute = {
     gasCount: number;
     wellnessCollectedGhs: number;
     wellnessCount: number;
+    momoFeeCollectedGhs: number;
+    momoCount: number;
   };
 };
 
 /**
  * Cash from customers the rider should have collected that day.
- * Remit = collected − tips − rider fee share (those stay with / pay the rider).
- * MoMo principal stays on AgentFloat — not in this remittance.
+ * REMIT-ALL policy: remit = collected (every cedi). Fee share + tips are
+ * tracked as mondayDueGhs and paid via weeklyPayouts on Monday — the rider
+ * must NOT also keep them in cash (that was the double-pay bug).
+ * MoMo transfer principal stays on AgentFloat; MoMo service fees are remitted
+ * here and the rider's mmSharePct pays on Monday.
+ * Fee fallbacks mirror weeklyPayouts exactly (null fee → base fee; ₵0 loyalty
+ * fee stays ₵0). Static shopping fee is 100% platform and is NOT part of the
+ * rider's fee share.
  */
 export const computeRiderDayExpected = async (
   riderId: string | mongoose.Types.ObjectId,
@@ -58,28 +70,34 @@ export const computeRiderDayExpected = async (
   const rates = await resolveRiderShareRates();
   const share = rates.deliverySharePct;
 
-  const [shopOrders, staticOrders, gasOrders, wellnessOrders] = await Promise.all([
-    Order.find({
-      deliveryPersonnel: riderOid,
-      status: { $in: ["paid", "delivered"] },
-      updatedAt: { $gte: start, $lte: end },
-    }).select("paidAmount grandTotal totalAmount deliveryFee tipGhs"),
-    StaticOrder.find({
-      deliveryPersonnel: riderOid,
-      status: { $in: ["paid", "delivered"] },
-      updatedAt: { $gte: start, $lte: end },
-    }).select("quote actualGoodsGhs"),
-    GasOrder.find({
-      deliveryPersonnel: riderOid,
-      status: "delivered",
-      updatedAt: { $gte: start, $lte: end },
-    }).select("deliveryFee totalAmount"),
-    WellnessOrder.find({
-      deliveryPersonnel: riderOid,
-      status: "delivered",
-      updatedAt: { $gte: start, $lte: end },
-    }).select("deliveryFee totalAmount"),
-  ]);
+  const [shopOrders, staticOrders, gasOrders, wellnessOrders, momoRequests] =
+    await Promise.all([
+      Order.find({
+        deliveryPersonnel: riderOid,
+        status: { $in: ["paid", "delivered"] },
+        updatedAt: { $gte: start, $lte: end },
+      }).select("paidAmount grandTotal totalAmount deliveryFee tipGhs"),
+      StaticOrder.find({
+        deliveryPersonnel: riderOid,
+        status: { $in: ["paid", "delivered"] },
+        updatedAt: { $gte: start, $lte: end },
+      }).select("quote actualGoodsGhs"),
+      GasOrder.find({
+        deliveryPersonnel: riderOid,
+        status: "delivered",
+        updatedAt: { $gte: start, $lte: end },
+      }).select("deliveryFee totalAmount"),
+      WellnessOrder.find({
+        deliveryPersonnel: riderOid,
+        status: "delivered",
+        updatedAt: { $gte: start, $lte: end },
+      }).select("deliveryFee totalAmount"),
+      MobileMoneyRequest.find({
+        deliveryPersonnel: riderOid,
+        status: "completed",
+        updatedAt: { $gte: start, $lte: end },
+      }).select("fee"),
+    ]);
 
   let shopCollected = 0;
   let shopFees = 0;
@@ -91,7 +109,11 @@ export const computeRiderDayExpected = async (
       Number((o as any).totalAmount) ||
       0;
     shopCollected += cash;
-    shopFees += Number((o as any).deliveryFee) || 0;
+    // Mirror weeklyPayouts $ifNull: missing fee → base fee; explicit 0 stays 0.
+    shopFees +=
+      (o as any).deliveryFee == null
+        ? rates.perOrderBaseFee
+        : Number((o as any).deliveryFee) || 0;
     tips += Number((o as any).tipGhs) || 0;
   }
 
@@ -102,16 +124,21 @@ export const computeRiderDayExpected = async (
     const goods =
       Number((o as any).actualGoodsGhs) || Number(q.goodsEstimateGhs) || 0;
     const shopFee = Number(q.shoppingFeeGhs) || 0;
-    const delFee = Number(q.deliveryFeeGhs) || 0;
+    const delFee =
+      q.deliveryFeeGhs == null
+        ? rates.perOrderBaseFee
+        : Number(q.deliveryFeeGhs) || 0;
     const total = Number(q.totalGhs) || goods + shopFee + delFee;
     staticCollected += total;
-    staticFees += delFee + shopFee;
+    // Delivery fee only — shopping fee is 100% platform (never rider share).
+    staticFees += delFee;
   }
 
   let gasCollected = 0;
   let gasFees = 0;
   for (const o of gasOrders) {
-    const fee = Number((o as any).deliveryFee) || 0;
+    const fee =
+      (o as any).deliveryFee == null ? 10 : Number((o as any).deliveryFee) || 0;
     const total = Number((o as any).totalAmount) || fee;
     gasCollected += total;
     gasFees += fee;
@@ -120,28 +147,39 @@ export const computeRiderDayExpected = async (
   let wellnessCollected = 0;
   let wellnessFees = 0;
   for (const o of wellnessOrders) {
-    const fee = Number((o as any).deliveryFee) || 0;
+    const fee =
+      (o as any).deliveryFee == null ? 15 : Number((o as any).deliveryFee) || 0;
     const total = Number((o as any).totalAmount) || fee;
     wellnessCollected += total;
     wellnessFees += fee;
   }
 
-  const collected = shopCollected + staticCollected + gasCollected + wellnessCollected;
-  const feeShare = (shopFees + staticFees + gasFees + wellnessFees) * share;
-  const riderKeep = feeShare + tips;
-  const remit = Math.max(0, collected - riderKeep);
+  let momoFees = 0;
+  for (const r of momoRequests) {
+    momoFees += Number((r as any).fee) || 0;
+  }
+
+  const collected =
+    shopCollected + staticCollected + gasCollected + wellnessCollected + momoFees;
+  const feeShare =
+    (shopFees + staticFees + gasFees + wellnessFees) * share +
+    momoFees * rates.mmSharePct;
+  const mondayDue = feeShare + tips;
 
   return {
     expectedCollectedGhs: round2(collected),
-    expectedRemitGhs: round2(remit),
-    riderKeepGhs: round2(riderKeep),
+    // Remit-all: hand over every cedi collected; Monday pays mondayDue.
+    expectedRemitGhs: round2(collected),
+    riderKeepGhs: 0,
+    mondayDueGhs: round2(mondayDue),
     tipsGhs: round2(tips),
     feeShareGhs: round2(feeShare),
     jobCount:
       shopOrders.length +
       staticOrders.length +
       gasOrders.length +
-      wellnessOrders.length,
+      wellnessOrders.length +
+      momoRequests.length,
     breakdown: {
       shopCollectedGhs: round2(shopCollected),
       shopCount: shopOrders.length,
@@ -151,6 +189,8 @@ export const computeRiderDayExpected = async (
       gasCount: gasOrders.length,
       wellnessCollectedGhs: round2(wellnessCollected),
       wellnessCount: wellnessOrders.length,
+      momoFeeCollectedGhs: round2(momoFees),
+      momoCount: momoRequests.length,
     },
   };
 };
@@ -188,6 +228,7 @@ export const syncRiderRemittance = async (
   existing.expectedCollectedGhs = computed.expectedCollectedGhs;
   existing.expectedRemitGhs = computed.expectedRemitGhs;
   existing.riderKeepGhs = computed.riderKeepGhs;
+  existing.mondayDueGhs = computed.mondayDueGhs;
   existing.tipsGhs = computed.tipsGhs;
   existing.feeShareGhs = computed.feeShareGhs;
   existing.jobCount = computed.jobCount;

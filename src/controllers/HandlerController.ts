@@ -1,11 +1,13 @@
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 import User from "../models/user";
 import Order from "../models/order";
 import StaticOrder from "../models/staticOrder";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
-import Settings from "../models/settings";
-import { PAYOUT_CONFIG } from "../config/payoutConfig";
+import GasOrder from "../models/gasOrder";
+import WellnessOrder from "../models/wellnessOrder";
+import { resolveRiderShareRates } from "../services/weeklyPayouts";
 
 // Get handler's delivery personnel
 export const getMyDeliveryPersonnel = async (req: Request, res: Response) => {
@@ -78,26 +80,42 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
       createdAt: { $gte: startDate }
     });
 
-    // Get settings for fee calculations
-    const settings = await Settings.findOne().sort({ effectiveFrom: -1 });
+    // Gas + wellness (delivered only, like weeklyPayouts) — were missing here.
+    const gasOrders = await GasOrder.find({
+      deliveryPersonnel: { $in: deliveryPersonnelIds },
+      status: "delivered",
+      updatedAt: { $gte: startDate },
+    });
+    const wellnessOrders = await WellnessOrder.find({
+      deliveryPersonnel: { $in: deliveryPersonnelIds },
+      status: "delivered",
+      updatedAt: { $gte: startDate },
+    });
+
+    // Single rate source of truth — same rates weeklyPayouts pays riders with.
+    const rates = await resolveRiderShareRates();
 
     // Calculate analytics
     const totalSales = orders.reduce((sum, order) => sum + (order.totalAmount || 0), 0);
     const totalStaticOrders = staticOrders.length;
     const totalMobileMoneyRequests = mobileMoneyRequests.length;
 
-    // Rider earnings = 60% of actual delivery fees (+ tips 100% rider) and MoMo fees.
-    // Order goods value belongs to the shop, not the delivery chain.
-    const { DELIVERY_SHARE_PCT, MM_SHARE_PCT } = PAYOUT_CONFIG;
-    const mobileMoneyFeeSharePercentage = settings?.mobileMoneyFeeSharePercentage ?? MM_SHARE_PCT * 100;
-    const mmShare = mobileMoneyFeeSharePercentage / 100;
+    // Rider earnings = Settings share of actual delivery fees (+ tips 100%
+    // rider) and MoMo fees. Rates mirror weeklyPayouts exactly, incl. fallbacks
+    // (missing fee → base fee; explicit ₵0 loyalty fee stays ₵0).
+    // NOTE: platformShareGhs is Ago's residual share — NOT handler pay. There
+    // is no handler payout in the ledger. `handlerEarnings` kept as alias.
+    const deliveryShare = rates.deliverySharePct;
+    const mmShare = rates.mmSharePct;
+    const feeOr = (v: unknown, fallback: number) =>
+      v == null ? fallback : Number(v) || 0;
 
     const completedMobileMoney = mobileMoneyRequests.filter(
       (r) => r.status === "completed"
     );
 
     const shopDeliveryFees = orders.reduce(
-      (sum, order) => sum + (Number((order as any).deliveryFee) || 0),
+      (sum, order) => sum + feeOr((order as any).deliveryFee, rates.perOrderBaseFee),
       0
     );
     const shopTips = orders.reduce(
@@ -106,21 +124,28 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
     );
     const staticDeliveryFees = staticOrders.reduce(
       (sum, order) =>
-        sum +
-        (Number((order as any).quote?.deliveryFeeGhs) ||
-          PAYOUT_CONFIG.PER_ORDER_BASE_FEE),
+        sum + feeOr((order as any).quote?.deliveryFeeGhs, rates.perOrderBaseFee),
       0
     );
-    const totalDeliveryFees = shopDeliveryFees + staticDeliveryFees;
+    const gasDeliveryFees = gasOrders.reduce(
+      (sum, order) => sum + feeOr((order as any).deliveryFee, 10),
+      0
+    );
+    const wellnessDeliveryFees = wellnessOrders.reduce(
+      (sum, order) => sum + feeOr((order as any).deliveryFee, 15),
+      0
+    );
+    const totalDeliveryFees =
+      shopDeliveryFees + staticDeliveryFees + gasDeliveryFees + wellnessDeliveryFees;
     const totalMomoFees = completedMobileMoney.reduce(
       (sum, r) => sum + (r.fee || 0),
       0
     );
 
     const totalDeliveryPersonnelEarnings =
-      totalDeliveryFees * DELIVERY_SHARE_PCT + shopTips + totalMomoFees * mmShare;
-    const handlerEarnings =
-      totalDeliveryFees * (1 - DELIVERY_SHARE_PCT) + totalMomoFees * (1 - mmShare);
+      totalDeliveryFees * deliveryShare + shopTips + totalMomoFees * mmShare;
+    const platformShareGhs =
+      totalDeliveryFees * (1 - deliveryShare) + totalMomoFees * (1 - mmShare);
 
     // Get individual delivery personnel performance
     const personnelPerformance = await Promise.all(
@@ -134,13 +159,19 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
         const personMobileMoneyRequests = mobileMoneyRequests.filter(request => 
           request.deliveryPersonnel && request.deliveryPersonnel.toString() === person._id.toString()
         );
+        const personGasOrders = gasOrders.filter(order =>
+          order.deliveryPersonnel && order.deliveryPersonnel.toString() === person._id.toString()
+        );
+        const personWellnessOrders = wellnessOrders.filter(order =>
+          order.deliveryPersonnel && order.deliveryPersonnel.toString() === person._id.toString()
+        );
 
         const personSales = personOrders.reduce((sum, order) => sum + (order.totalAmount || 0), 0);
         const personMomoFees = personMobileMoneyRequests
           .filter((r) => r.status === "completed")
           .reduce((sum, r) => sum + (r.fee || 0), 0);
         const personShopFees = personOrders.reduce(
-          (sum, order) => sum + (Number((order as any).deliveryFee) || 0),
+          (sum, order) => sum + feeOr((order as any).deliveryFee, rates.perOrderBaseFee),
           0
         );
         const personTips = personOrders.reduce(
@@ -149,14 +180,21 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
         );
         const personStaticFees = personStaticOrders.reduce(
           (sum, order) =>
-            sum +
-            (Number((order as any).quote?.deliveryFeeGhs) ||
-              PAYOUT_CONFIG.PER_ORDER_BASE_FEE),
+            sum + feeOr((order as any).quote?.deliveryFeeGhs, rates.perOrderBaseFee),
           0
         );
-        const personDeliveryFees = personShopFees + personStaticFees;
+        const personGasFees = personGasOrders.reduce(
+          (sum, order) => sum + feeOr((order as any).deliveryFee, 10),
+          0
+        );
+        const personWellnessFees = personWellnessOrders.reduce(
+          (sum, order) => sum + feeOr((order as any).deliveryFee, 15),
+          0
+        );
+        const personDeliveryFees =
+          personShopFees + personStaticFees + personGasFees + personWellnessFees;
         const personEarnings =
-          personDeliveryFees * DELIVERY_SHARE_PCT + personTips + personMomoFees * mmShare;
+          personDeliveryFees * deliveryShare + personTips + personMomoFees * mmShare;
 
         return {
           _id: person._id,
@@ -166,6 +204,8 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
           areaName: person.areaName,
           ordersCount: personOrders.length,
           staticOrdersCount: personStaticOrders.length,
+          gasOrdersCount: personGasOrders.length,
+          wellnessOrdersCount: personWellnessOrders.length,
           mobileMoneyRequestsCount: personMobileMoneyRequests.length,
           totalSales: personSales,
           earnings: personEarnings
@@ -178,9 +218,13 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
       totalSales,
       totalOrders: orders.length,
       totalStaticOrders,
+      totalGasOrders: gasOrders.length,
+      totalWellnessOrders: wellnessOrders.length,
       totalMobileMoneyRequests,
       totalDeliveryPersonnelEarnings,
-      handlerEarnings,
+      // Ago platform residual — NOT paid to the handler. Alias kept for FE compat.
+      platformShareGhs,
+      handlerEarnings: platformShareGhs,
       deliveryPersonnelCount: deliveryPersonnel.length,
       personnelPerformance
     });
@@ -393,17 +437,49 @@ export const getUnassignedPersonnel = async (_req: Request, res: Response) => {
 };
 
 /**
+ * Handlers always see their own team. Superadmin may pass handlerId to scope
+ * one team; omitting it lists every delivery rider so the ops board is usable.
+ */
+const resolveOpsHandlerId = (
+  req: Request
+): { handlerId: string | null; error?: { status: number; message: string } } => {
+  const role = (req as any).role as string | undefined;
+  if (role === "superadmin") {
+    const raw = String(
+      (req.query as any)?.handlerId || (req.body as any)?.handlerId || ""
+    ).trim();
+    if (!raw) return { handlerId: null };
+    if (!mongoose.Types.ObjectId.isValid(raw)) {
+      return { handlerId: null, error: { status: 400, message: "Invalid handlerId" } };
+    }
+    return { handlerId: raw };
+  }
+  return { handlerId: String((req as any).userId) };
+};
+
+/**
  * Screen 19 + 50 ops board: unassigned/late queue, riders, zone performance, stage splits.
  */
 export const getOpsBoard = async (req: Request, res: Response) => {
   try {
-    const handlerId = (req as any).userId;
+    const scope = resolveOpsHandlerId(req);
+    if (scope.error) {
+      return res.status(scope.error.status).json({ message: scope.error.message });
+    }
+    const handlerId = scope.handlerId;
     const {
       computeStageSplits,
       findLateAndUnassigned,
       listHandlerRiders,
       zonePerformance,
     } = await import("../services/handlerOps");
+
+    if (handlerId) {
+      const handler = await User.findOne({ _id: handlerId, role: "handler" }).select("_id");
+      if (!handler && (req as any).role === "superadmin") {
+        return res.status(404).json({ message: "Handler not found" });
+      }
+    }
 
     const riders = await listHandlerRiders(handlerId);
     const riderIds = riders.map((r) => String(r._id));
@@ -434,6 +510,7 @@ export const getOpsBoard = async (req: Request, res: Response) => {
       .limit(30);
 
     return res.json({
+      handlerId,
       riders,
       unassignedShop,
       needsEye: late.needsEye,
@@ -446,22 +523,31 @@ export const getOpsBoard = async (req: Request, res: Response) => {
   }
 };
 
-/** Handler assigns any job type to one of their riders. */
+/** Handler assigns any job type to one of their riders. Superadmin may pass handlerId. */
 export const assignJob = async (req: Request, res: Response) => {
   try {
-    const handlerId = (req as any).userId;
+    const scope = resolveOpsHandlerId(req);
+    if (scope.error) {
+      return res.status(scope.error.status).json({ message: scope.error.message });
+    }
+    const handlerId = scope.handlerId;
     const { kind, orderId, riderId } = req.body as {
       kind: string;
       orderId: string;
       riderId: string;
+      handlerId?: string;
     };
     if (!kind || !orderId || !riderId) {
       return res.status(400).json({ message: "kind, orderId and riderId required" });
     }
 
-    const rider = await User.findOne({ _id: riderId, role: "delivery", handlerId });
+    const riderFilter: Record<string, unknown> = { _id: riderId, role: "delivery" };
+    if (handlerId) riderFilter.handlerId = handlerId;
+    const rider = await User.findOne(riderFilter);
     if (!rider) {
-      return res.status(403).json({ message: "Rider is not on your team" });
+      return res.status(handlerId ? 403 : 404).json({
+        message: handlerId ? "Rider is not on your team" : "Rider not found",
+      });
     }
 
     if (kind === "shop") {

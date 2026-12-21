@@ -2,8 +2,11 @@ import mongoose from "mongoose";
 
 /**
  * End-of-day cash remittance: rider → handler → admin visibility.
- * expected* is server-computed from delivered/paid jobs; declared is what
- * the rider says they handed over. Variance is how we catch cheating.
+ * Policy (remit-all): rider hands over ALL customer cash collected that day.
+ * Fee share + tips are NOT kept in cash — they are paid on the weekly Monday
+ * payout (weeklyPayouts). expected* is server-computed from delivered/paid
+ * jobs; declared is what the rider says they handed over. Variance catches
+ * cheating. riderKeepGhs is legacy (0 under remit-all, kept for old rows).
  */
 const dailyRemittanceSchema = new mongoose.Schema(
   {
@@ -22,7 +25,10 @@ const dailyRemittanceSchema = new mongoose.Schema(
     },
     expectedCollectedGhs: { type: Number, default: 0 },
     expectedRemitGhs: { type: Number, default: 0 },
+    /** Cash rider keeps at EOD. 0 under remit-all (fees+tips pay Monday). */
     riderKeepGhs: { type: Number, default: 0 },
+    /** Fee share + tips earned today, payable on Monday weekly payout. */
+    mondayDueGhs: { type: Number, default: 0 },
     tipsGhs: { type: Number, default: 0 },
     feeShareGhs: { type: Number, default: 0 },
     declaredRemitGhs: { type: Number, default: null },
@@ -37,6 +43,8 @@ const dailyRemittanceSchema = new mongoose.Schema(
       gasCount: { type: Number, default: 0 },
       wellnessCollectedGhs: { type: Number, default: 0 },
       wellnessCount: { type: Number, default: 0 },
+      momoFeeCollectedGhs: { type: Number, default: 0 },
+      momoCount: { type: Number, default: 0 },
     },
     note: { type: String, default: "", maxlength: 400 },
     status: {

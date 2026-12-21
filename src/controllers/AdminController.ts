@@ -283,6 +283,8 @@ export const updateSettings = async (req: Request, res: Response) => {
       momoFeeFloorGhs,
       momoFeeCapGhs,
       crossAreaFeesGhs,
+      binPlatformFeePercentage,
+      handlerSharePercentage,
     } = req.body as any;
     let settings = await Settings.findOne();
     if (!settings) settings = new Settings({});
@@ -306,6 +308,15 @@ export const updateSettings = async (req: Request, res: Response) => {
     ];
     for (const [key, val] of moneyFields) {
       if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+        settings.set(key, val);
+      }
+    }
+    const pctFields: Array<[string, unknown]> = [
+      ["binPlatformFeePercentage", binPlatformFeePercentage],
+      ["handlerSharePercentage", handlerSharePercentage],
+    ];
+    for (const [key, val] of pctFields) {
+      if (typeof val === "number" && Number.isFinite(val) && val >= 0 && val <= 100) {
         settings.set(key, val);
       }
     }
@@ -506,6 +517,62 @@ export const getFinance = async (req: Request, res: Response) => {
   } catch (e) {
     console.error(e);
     return res.status(500).json({ message: "unable to get finance" });
+  }
+};
+
+const LEDGER_ACTIONS = {
+  shopFee: { model: "ShopFeeCharge", paid: "SHOP_FEE_MARKED_PAID", unpaid: "SHOP_FEE_MARKED_UNPAID" },
+  binFee: { model: "BinPlatformFee", paid: "BIN_FEE_MARKED_PAID", unpaid: "BIN_FEE_MARKED_UNPAID" },
+  handlerPay: { model: "HandlerPayout", paid: "HANDLER_PAY_MARKED_PAID", unpaid: "HANDLER_PAY_MARKED_UNPAID" },
+} as const;
+
+const toggleLedger =
+  (kind: keyof typeof LEDGER_ACTIONS) => async (req: Request, res: Response) => {
+    try {
+      const { toggleLedgerPaid } = await import("../services/platformLedgers");
+      const doc = await toggleLedgerPaid(kind, String(req.params.id));
+      if (!doc) return res.status(404).json({ message: "ledger row not found" });
+      const meta = LEDGER_ACTIONS[kind];
+      logAdminAction({
+        actor: req.userId,
+        action: doc.get("isPaid") ? meta.paid : meta.unpaid,
+        targetModel: meta.model,
+        targetId: String(req.params.id),
+        metadata: { amount: doc.get("amountGhs") ?? doc.get("amountDue") },
+        ip: req.ip,
+      });
+      return res.json(doc);
+    } catch (e) {
+      console.error(e);
+      return res.status(500).json({ message: "unable to toggle ledger row" });
+    }
+  };
+
+export const toggleShopFeePaid = toggleLedger("shopFee");
+export const toggleBinFeePaid = toggleLedger("binFee");
+export const toggleHandlerPayPaid = toggleLedger("handlerPay");
+
+/** Explicitly charge shelf fees for a (past) week — finance only auto-charges the current week. */
+export const chargeShopFeesWeek = async (req: Request, res: Response) => {
+  try {
+    const raw = req.body?.weekStart;
+    const when = raw ? new Date(String(raw)) : new Date();
+    if (Number.isNaN(when.getTime()) || when > new Date()) {
+      return res.status(400).json({ message: "weekStart must be a past or current date" });
+    }
+    const { chargeShopFeesForWeek } = await import("../services/platformLedgers");
+    const result = await chargeShopFeesForWeek(when);
+    logAdminAction({
+      actor: req.userId,
+      action: "SHOP_FEES_CHARGED",
+      targetModel: "ShopFeeCharge",
+      metadata: result,
+      ip: req.ip,
+    });
+    return res.json(result);
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "unable to charge shop fees" });
   }
 };
 

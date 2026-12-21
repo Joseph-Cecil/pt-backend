@@ -6,16 +6,14 @@ import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import AdCampaign from "../models/adCampaign";
 import BinRequest from "../models/binRequest";
 import Payout from "../models/payout";
-import Restaurant from "../models/restaurant";
-import Settings from "../models/settings";
 import mongoose from "mongoose";
-import { PAYOUT_CONFIG } from "../config/payoutConfig";
 import { getMondaySundayRange } from "../utils/jobGuards";
 import {
   listPersonnelWithWorkInWeek,
   resolveRiderShareRates,
   upsertRiderPayout,
 } from "./weeklyPayouts";
+import { buildPlatformLedgers, resolveLedgerRates } from "./platformLedgers";
 
 export type FinancePeriod = "week" | "month" | "year";
 
@@ -73,10 +71,6 @@ export const resolveFinanceRange = (
   const start = new Date(y, 0, 1, 0, 0, 0, 0);
   const end = new Date(y, 11, 31, 23, 59, 59, 999);
   return { start, end, label: String(y) };
-};
-
-const weeksOverlapping = (start: Date, end: Date): number => {
-  return listWeekRanges(start, end).length || 1;
 };
 
 /** Every Mon–Sun range that overlaps [start, end]. */
@@ -274,9 +268,9 @@ const splitFee = (gross: number, riderPct: number) => {
 };
 
 /**
- * Platform P&L for a period — Ago's money (fees, first-party goods, ads, shelf fee estimate).
- * Shop / static vendor goods are pass-through and excluded from platform keep.
- * Gas fill and wellness products are Ago catalogue sales (no COGS model yet).
+ * Platform P&L for a period — Ago's money: fee splits, shopping fees, ads,
+ * collected shelf fees and collected bin platform fees, less handler pay.
+ * All goods (shop items, gas fill, wellness products) are pass-through.
  */
 export const buildAdminFinance = async (
   period: FinancePeriod = "week",
@@ -286,12 +280,8 @@ export const buildAdminFinance = async (
   const rates = await resolveRiderShareRates();
   const deliveryPct = rates.deliverySharePct;
   const mmPct = rates.mmSharePct;
-
-  let weeklyShopFeeGhs = PAYOUT_CONFIG.WEEKLY_SHOP_FEE_GHS;
-  const settings = await Settings.findOne().select("weeklyShopFeeGhs").lean();
-  if (settings && typeof (settings as any).weeklyShopFeeGhs === "number") {
-    weeklyShopFeeGhs = (settings as any).weeklyShopFeeGhs;
-  }
+  const ledgerRates = await resolveLedgerRates();
+  const ledgers = await buildPlatformLedgers(start, end, listWeekRanges(start, end));
 
   const updatedInRange = { updatedAt: { $gte: start, $lte: end } };
 
@@ -304,7 +294,6 @@ export const buildAdminFinance = async (
     binAgg,
     advertAgg,
     payoutAgg,
-    activeShops,
   ] = await Promise.all([
     Order.aggregate([
       {
@@ -445,10 +434,6 @@ export const buildAdminFinance = async (
         },
       },
     ]),
-    Restaurant.countDocuments({
-      verified: true,
-      disabled: { $ne: true },
-    }),
   ]);
 
   const shop = shopAgg[0] || { count: 0, fees: 0, tips: 0, itemSales: 0 };
@@ -475,13 +460,14 @@ export const buildAdminFinance = async (
   const shoppingGross = round2(Number(stat.shoppingFees) || 0);
   const gasGoods = round2(Number(gas.goods) || 0);
   const wellnessGoods = round2(Number(wellness.goods) || 0);
-  const firstPartyGoodsGhs = round2(gasGoods + wellnessGoods);
   const tipsGhs = round2(Number(shop.tips) || 0);
   const adsRevenue = round2(Number(ads.revenue) || 0);
   const binFees = round2(Number(bin.fees) || 0);
+  const binCollectorKeepGhs = round2(binFees - binFees * ledgerRates.binPlatformFeePct);
 
-  const weeks = weeksOverlapping(start, end);
-  const weeklyFeeAccrued = round2(activeShops * weeklyShopFeeGhs * (period === "week" ? 1 : weeks));
+  const shelf = ledgers.shopFees.totals;
+  const binLedger = ledgers.binFees.totals;
+  const handlerLedger = ledgers.handlerPay.totals;
 
   const lines: Record<string, Line> = {
     shopDelivery: {
@@ -515,28 +501,12 @@ export const buildAdminFinance = async (
       riderShareGhs: gasSplit.riderShareGhs,
       platformShareGhs: gasSplit.platformShareGhs,
     },
-    gasGoods: {
-      label: "Gas fill product cash",
-      count: gas.count,
-      grossGhs: gasGoods,
-      riderShareGhs: 0,
-      platformShareGhs: gasGoods,
-      note: "100% platform — fill amount remitted with the job. No COGS deducted.",
-    },
     wellnessDelivery: {
       label: "Wellness delivery fees",
       count: wellness.count,
       grossGhs: round2(Number(wellness.fees) || 0),
       riderShareGhs: wellnessSplit.riderShareGhs,
       platformShareGhs: wellnessSplit.platformShareGhs,
-    },
-    wellnessGoods: {
-      label: "Wellness product cash",
-      count: wellness.count,
-      grossGhs: wellnessGoods,
-      riderShareGhs: 0,
-      platformShareGhs: wellnessGoods,
-      note: "100% platform — catalogue goods remitted with the job. No COGS deducted.",
     },
     momoFees: {
       label: "MoMo service fees",
@@ -550,9 +520,13 @@ export const buildAdminFinance = async (
       label: "Bin collection fees",
       count: bin.count,
       grossGhs: binFees,
-      riderShareGhs: 0,
-      platformShareGhs: binFees,
-      note: "Counted as platform until a rider split is configured",
+      riderShareGhs: binCollectorKeepGhs,
+      platformShareGhs: binLedger.paidGhs,
+      note: `Collectors keep the fee and owe Ago ${round2(
+        ledgerRates.binPlatformFeePct * 100
+      )}% weekly. Ago column = collected ₵${binLedger.paidGhs.toFixed(2)} of ₵${binLedger.totalGhs.toFixed(
+        2
+      )} owed (₵${binLedger.unpaidGhs.toFixed(2)} outstanding).`,
     },
     adverts: {
       label: "Paid ad campaigns",
@@ -562,23 +536,33 @@ export const buildAdminFinance = async (
       platformShareGhs: adsRevenue,
     },
     weeklyShopFees: {
-      label: "Weekly shop platform fees (accrued)",
-      count: activeShops,
-      grossGhs: weeklyFeeAccrued,
+      label: "Weekly shop shelf fees",
+      count: shelf.rows,
+      grossGhs: shelf.totalGhs,
       riderShareGhs: 0,
-      platformShareGhs: weeklyFeeAccrued,
-      note: `Estimate: ${activeShops} active shops × ₵${weeklyShopFeeGhs}${
-        period === "week" ? "" : ` × ~${weeks} weeks`
-      }. Collection is manual (activate/deactivate) — not a cash ledger.`,
+      platformShareGhs: shelf.paidGhs,
+      note: `Charged ₵${shelf.totalGhs.toFixed(2)} across ${shelf.rows} shop-weeks. Ago column = collected; ₵${shelf.unpaidGhs.toFixed(
+        2
+      )} outstanding.`,
+    },
+    handlerPay: {
+      label: "Handler pay (expense)",
+      count: handlerLedger.rows,
+      grossGhs: 0,
+      riderShareGhs: 0,
+      platformShareGhs: -handlerLedger.totalGhs,
+      note: `${round2(ledgerRates.handlerSharePct * 100)}% of Ago's share from each handler's team jobs. Paid ₵${handlerLedger.paidGhs.toFixed(
+        2
+      )}, unpaid ₵${handlerLedger.unpaidGhs.toFixed(2)}.`,
     },
   };
 
-  // Vendor pass-through (info only)
+  // Pass-through goods (info only) — remitted by riders, owed onward to vendors / suppliers.
   const vendorPassThrough = {
     shopItemSalesGhs: round2(Number(shop.itemSales) || 0),
     gasGoodsGhs: gasGoods,
     wellnessGoodsGhs: wellnessGoods,
-    note: "Shop item sales are paid to vendors. Gas fill and wellness goods are Ago catalogue cash and are booked on the P&L lines above.",
+    note: "Shop item sales go to vendors. Gas fill and wellness goods go to the plant / supplier — Ago earns only the delivery fee.",
   };
 
   const feeRiderShare = round2(
@@ -595,14 +579,14 @@ export const buildAdminFinance = async (
       staticDelSplit.platformShareGhs +
       shoppingGross +
       gasSplit.platformShareGhs +
-      gasGoods +
       wellnessSplit.platformShareGhs +
-      wellnessGoods +
       momoSplit.platformShareGhs +
-      binFees +
+      binLedger.paidGhs +
       adsRevenue +
-      weeklyFeeAccrued
+      shelf.paidGhs
   );
+  const handlerPayGhs = handlerLedger.totalGhs;
+  const ownerKeepGhs = round2(platformEntitlementGhs - handlerPayGhs);
 
   const grossFeeRevenueGhs = round2(
     (Number(shop.fees) || 0) +
@@ -618,11 +602,11 @@ export const buildAdminFinance = async (
   const ridersUnpaidGhs = round2(Number(payouts.unpaidGhs) || 0);
   const ridersOwedLedgerGhs = round2(Number(payouts.owedGhs) || 0);
 
-  // Remit-all: riders hand over fees + tips + goods. Platform entitlement is
-  // already net of the rider fee split, so cash still held before Monday pay
-  // is entitlement + rider entitlement. Subtract amounts marked paid.
+  // Remit-all: riders hand over fees + tips (goods are passed on). Platform
+  // entitlement is net of the rider split, so cash held before Monday pay is
+  // entitlement + rider entitlement, minus rider and handler pay marked paid.
   const ownerAfterRiderPaymentsGhs = round2(
-    platformEntitlementGhs + riderEntitlementGhs - ridersPaidGhs
+    platformEntitlementGhs + riderEntitlementGhs - ridersPaidGhs - handlerLedger.paidGhs
   );
 
   const payrollWeeks = await buildEmployeePayrollWeeks(start, end);
@@ -640,12 +624,16 @@ export const buildAdminFinance = async (
       mmSharePct: mmPct,
       platformDeliveryPct: round2(1 - deliveryPct),
       platformMmPct: round2(1 - mmPct),
-      weeklyShopFeeGhs,
+      weeklyShopFeeGhs: ledgerRates.weeklyShopFeeGhs,
+      binPlatformFeePct: ledgerRates.binPlatformFeePct,
+      handlerSharePct: ledgerRates.handlerSharePct,
       perOrderBaseFee: rates.perOrderBaseFee,
     },
     summary: {
       grossServiceFeesGhs: grossFeeRevenueGhs,
-      grossGoodsGhs: firstPartyGoodsGhs,
+      passThroughGoodsGhs: round2(
+        (Number(shop.itemSales) || 0) + gasGoods + wellnessGoods
+      ),
       platformEntitlementGhs,
       riderEntitlementGhs,
       feeRiderShareGhs: feeRiderShare,
@@ -653,13 +641,23 @@ export const buildAdminFinance = async (
       ridersPaidGhs,
       ridersUnpaidGhs,
       ridersOwedLedgerGhs,
-      ownerKeepGhs: platformEntitlementGhs,
+      handlerPayGhs,
+      handlerPaidGhs: handlerLedger.paidGhs,
+      handlerUnpaidGhs: handlerLedger.unpaidGhs,
+      shelfFeesChargedGhs: shelf.totalGhs,
+      shelfFeesCollectedGhs: shelf.paidGhs,
+      shelfFeesOutstandingGhs: shelf.unpaidGhs,
+      binFeesOwedGhs: binLedger.totalGhs,
+      binFeesCollectedGhs: binLedger.paidGhs,
+      binFeesOutstandingGhs: binLedger.unpaidGhs,
+      ownerKeepGhs,
       ownerAfterRiderPaymentsGhs,
       ownerKeepNote:
-        "Owner keep is Ago's P&L share: fee splits + gas/wellness goods + shopping fees + ads + accrued shelf fees. After rider payments is that keep plus rider entitlement still held, minus payouts marked paid.",
+        "Owner keep is Ago's share of fees + shopping fees + ads + collected shelf and bin fees, minus handler pay. Cash after payments adds rider money still held and subtracts rider and handler pay marked paid.",
     },
     lines,
     vendorPassThrough,
+    ledgers,
     payouts: {
       rows: Number(payouts.count) || 0,
       paidRows: Number(payouts.paidCount) || 0,

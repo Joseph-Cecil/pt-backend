@@ -13,6 +13,10 @@ import AdminController, {
   getProductsQa,
   getRiderApplications,
   patchRiderOnboardingStatus,
+  toggleShopFeePaid,
+  toggleBinFeePaid,
+  toggleHandlerPayPaid,
+  chargeShopFeesWeek,
 } from "../controllers/AdminController";
 import { authenticate, authorize } from "../middleware/auth";
 import {
@@ -55,6 +59,15 @@ router.patch(
   toggleShopPayoutPaid
 );
 router.post("/payouts/approve-monday", authenticate, authorize("superadmin"), approveMondayPayouts);
+router.patch("/shop-fees/:id/toggle-paid", authenticate, authorize("superadmin"), toggleShopFeePaid);
+router.post("/shop-fees/charge-week", authenticate, authorize("superadmin"), chargeShopFeesWeek);
+router.patch("/bin-fees/:id/toggle-paid", authenticate, authorize("superadmin"), toggleBinFeePaid);
+router.patch(
+  "/handler-payouts/:id/toggle-paid",
+  authenticate,
+  authorize("superadmin"),
+  toggleHandlerPayPaid
+);
 
 router.get("/whatsapp/outbound", authenticate, authorize("superadmin"), listWhatsAppOutbound);
 router.post(

@@ -9,6 +9,7 @@ const router = express.Router();
 // Handler routes (for handlers)
 router.get("/my-delivery-personnel", authenticate, authorize("handler"), HandlerController.getMyDeliveryPersonnel);
 router.get("/analytics", authenticate, authorize("handler"), HandlerController.getHandlerAnalytics);
+router.get("/my-pay", authenticate, authorize("handler"), HandlerController.getMyHandlerPay);
 router.get("/ops", authenticate, authorize("handler", "superadmin"), HandlerController.getOpsBoard);
 router.post("/assign-job", authenticate, authorize("handler", "superadmin"), HandlerController.assignJob);
 router.post("/create-delivery-personnel", authenticate, authorize("handler"), validateBody(createStaffSchema), HandlerController.createDeliveryPersonnel);

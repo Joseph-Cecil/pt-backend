@@ -15,4 +15,8 @@ export const PAYOUT_CONFIG = {
   /** Default weekly platform fee (GHS). Admin sets the amount and manually activates/deactivates shops. */
   WEEKLY_SHOP_FEE_GHS: 50,
   MM_SHARE_PCT: 0.6,
+  /** Bin collectors keep their fees and owe Ago this share of what they collected each week. */
+  BIN_PLATFORM_FEE_PCT: 0.05,
+  /** Handlers earn this share of Ago's platform share from their team's jobs, weekly. */
+  HANDLER_SHARE_PCT: 0.1,
 } as const;

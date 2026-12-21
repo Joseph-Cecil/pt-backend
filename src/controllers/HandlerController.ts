@@ -8,6 +8,7 @@ import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import GasOrder from "../models/gasOrder";
 import WellnessOrder from "../models/wellnessOrder";
 import { resolveRiderShareRates } from "../services/weeklyPayouts";
+import { getMondaySundayRange } from "../utils/jobGuards";
 
 // Get handler's delivery personnel
 export const getMyDeliveryPersonnel = async (req: Request, res: Response) => {
@@ -26,6 +27,18 @@ export const getMyDeliveryPersonnel = async (req: Request, res: Response) => {
 };
 
 // Get handler's analytics (sales, earnings, payouts)
+/** Handler's weekly pay sheet (current week refreshed live). */
+export const getMyHandlerPay = async (req: Request, res: Response) => {
+  try {
+    const { listHandlerPayouts } = await import("../services/platformLedgers");
+    const rows = await listHandlerPayouts(new mongoose.Types.ObjectId(req.userId));
+    return res.json({ payouts: rows });
+  } catch (error) {
+    console.error("Error fetching handler pay:", error);
+    return res.status(500).json({ message: "Error fetching handler pay" });
+  }
+};
+
 export const getHandlerAnalytics = async (req: Request, res: Response) => {
   try {
     const handlerId = (req as any).userId;
@@ -48,7 +61,8 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
         startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
         break;
       case "week":
-        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        // Mon–Sun payout week, matching weeklyPayouts & adminFinance.
+        startDate = getMondaySundayRange(now).start;
         break;
       case "month":
         startDate = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -74,10 +88,11 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
       updatedAt: { $gte: startDate },
     });
 
-    // Get mobile money requests
+    // Get mobile money requests — completed only, by updatedAt (matches weeklyPayouts & dailyRemittance).
     const mobileMoneyRequests = await MobileMoneyRequest.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
-      createdAt: { $gte: startDate }
+      status: "completed",
+      updatedAt: { $gte: startDate },
     });
 
     // Gas + wellness (delivered only, like weeklyPayouts) — were missing here.

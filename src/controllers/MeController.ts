@@ -121,7 +121,10 @@ export const updateAddress = async (req: Request, res: Response) => {
 
     const fields = await addressFields(req);
     if (fields.isDefault) {
-      await SavedAddress.updateMany({ user: req.userId }, { $set: { isDefault: false } });
+      await SavedAddress.updateMany(
+        { user: req.userId, _id: { $ne: address._id } },
+        { $set: { isDefault: false } }
+      );
     }
     Object.assign(address, fields);
     await address.save();

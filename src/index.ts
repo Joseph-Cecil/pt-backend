@@ -72,11 +72,9 @@ const allowedOrigins = [
 app.use(cors({
     origin: (origin, callback) => {
         // Allow server-to-server requests (no origin) and listed origins
-        if (!origin || allowedOrigins.includes(origin)) {
-            callback(null, true);
-        } else {
-            callback(new Error("Not allowed by CORS"));
-        }
+        // Unlisted origins get no CORS headers, so the browser blocks them
+        // without the request surfacing as a 500 in the error logs.
+        callback(null, !origin || allowedOrigins.includes(origin));
     },
     credentials: true,
 }));

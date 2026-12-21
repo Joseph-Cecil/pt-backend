@@ -61,3 +61,11 @@ export const canShopTransition = (from: string, to: string): boolean =>
 
 export const canDeliveryTransition = (from: string, to: string): boolean =>
   (DELIVERY_TRANSITIONS[from] ?? []).includes(to);
+
+// Superadmin may take any step the shop or rider could take next. Cancelling
+// goes through the cancel endpoint so the refund quote is recorded.
+export const adminNextStatuses = (from: string): string[] =>
+  Array.from(new Set([...(SHOP_TRANSITIONS[from] ?? []), ...(DELIVERY_TRANSITIONS[from] ?? [])]));
+
+export const canAdminTransition = (from: string, to: string): boolean =>
+  adminNextStatuses(from).includes(to);

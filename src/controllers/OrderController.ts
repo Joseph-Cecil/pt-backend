@@ -5,7 +5,7 @@ import User from "../models/user";
 import Order from "../models/order";
 import { sendNewOrderNotifications, sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import { NotServiceableError, quoteDeliveryFeeGhs } from "../utils/deliveryFees";
-import { canDeliveryTransition, isValidStatus } from "../utils/orderStatus";
+import { canDeliveryTransition, isTerminalOrderStatus, isValidStatus } from "../utils/orderStatus";
 import { isAssignedTo, paidAmountAllowed } from "../utils/jobGuards";
 import { safeCaseInsensitiveRegex } from "../utils/regex";
 import { getPagination } from "../utils/pagination";
@@ -29,7 +29,8 @@ const getMyorders = async (req: Request, res: Response) => {
     const orders = await Order.find({ user: req.userId })
       .populate("restaurant")
       .populate("user")
-      .populate("deliveryPersonnel")
+      // Customers only need to reach the rider, not the rider's account record.
+      .populate("deliveryPersonnel", "name phoneNumber")
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit);
@@ -480,7 +481,7 @@ const cancelOrder = async (req: Request, res: Response) => {
     if (order.get("cancellation")?.cancelledAt) {
       return res.status(400).json({ message: "Order already cancelled" });
     }
-    if (["delivered", "paid"].includes(order.status || "")) {
+    if (isTerminalOrderStatus(order.status)) {
       return res.status(400).json({ message: "This order can no longer be cancelled" });
     }
 

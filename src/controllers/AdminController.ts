@@ -7,7 +7,9 @@ import Payout from "../models/payout";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import mongoose from "mongoose";
 import { logAdminAction } from "../utils/audit";
-import { isValidStatus } from "../utils/orderStatus";
+import { canAdminTransition, isValidStatus } from "../utils/orderStatus";
+import { grantLoyaltyOnDelivered, stampJobTime } from "../services/orderLifecycle";
+import { sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import { getMondaySundayRange } from "../utils/jobGuards";
 import { listPersonnelWithWorkInWeek, upsertRiderPayout } from "../services/weeklyPayouts";
 
@@ -142,17 +144,54 @@ const adminUpdateOrderStatus = async (req: Request, res: Response) => {
     if (!isValidStatus(status)) {
       return res.status(400).json({ message: `Invalid status value: ${status}` });
     }
+    if (status === "cancelled") {
+      return res.status(400).json({ message: "Use the cancel endpoint to cancel an order" });
+    }
 
-    const existing = await Order.findById(orderId).select("status").lean();
-    if (!existing) {
+    const order = await Order.findById(orderId).populate("restaurant").populate("user");
+    if (!order) {
       return res.status(404).json({ message: "order not found" });
     }
 
-    const previousStatus = existing.status;
-    const order = await Order.findByIdAndUpdate(
-      orderId,
-      { $set: { status } },
-      { new: true }
+    const previousStatus = order.status || "pending";
+    if (!canAdminTransition(previousStatus, status)) {
+      return res.status(400).json({
+        message: `Cannot move order from "${previousStatus}" to "${status}"`,
+      });
+    }
+    if (status === "readyForPickup" && order.get("awaitingPriceConfirmation")) {
+      return res.status(400).json({
+        message: "The shop must confirm the price of the custom items before this order is ready.",
+      });
+    }
+
+    order.statusHistory = order.statusHistory || [];
+    order.statusHistory.push({
+      status,
+      timestamp: new Date(),
+      updatedBy: req.userId as any,
+      updatedByRole: "superadmin",
+      note: `Status updated from ${previousStatus} to ${status}`,
+    } as any);
+    order.status = status as any;
+    stampJobTime(order, status);
+    if (status === "readyForPickup") {
+      order.set("shopConfirmed", true);
+      order.set("shopConfirmedAt", new Date());
+    }
+    if (status === "rejected") {
+      order.set("rejection", { rejectedAt: new Date(), reason: "Rejected by admin" });
+    }
+    if (status === "paid" && typeof order.grandTotal === "number" && order.paidAmount == null) {
+      order.paidAmount = order.grandTotal;
+    }
+    if (status === "delivered") {
+      await grantLoyaltyOnDelivered(order.user);
+    }
+    await order.save();
+
+    sendStatusUpdateNotifications(order, previousStatus, "restaurant_order").catch((e) =>
+      console.error("Failed to send status update notifications", e)
     );
 
     logAdminAction({

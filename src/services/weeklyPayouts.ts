@@ -36,6 +36,23 @@ export const resolveRiderShareRates = async () => {
   };
 };
 
+const PAYABLE_STATIC_STATUSES = ["paid", "delivered"];
+
+/**
+ * Unquoted static orders have no delivery fee of their own, so payouts fall
+ * back to the live default fee. Returns the fee to store on the order when it
+ * becomes payable, so later Settings changes don't rewrite past earnings.
+ */
+export const staticFeeToLock = async (
+  order: { quote?: { deliveryFeeGhs?: number | null } | null },
+  nextStatus?: string
+): Promise<number | null> => {
+  if (!nextStatus || !PAYABLE_STATIC_STATUSES.includes(nextStatus)) return null;
+  if (typeof order.quote?.deliveryFeeGhs === "number") return null;
+  const { perOrderBaseFee } = await resolveRiderShareRates();
+  return perOrderBaseFee;
+};
+
 /** Rider share of delivery fees. Tips are 100% rider and added separately. */
 const feeShare = (count: number, totalFees: number, pct: number): Line => ({
   count,

@@ -11,6 +11,7 @@ import {
   isStaticOrderStatus,
 } from "../utils/jobGuards";
 import { quoteStaticTotals } from "../services/staticQuote";
+import { staticFeeToLock } from "../services/weeklyPayouts";
 import { logger } from "../utils/logger";
 import { v2 as cloudinary } from "cloudinary";
 
@@ -167,6 +168,8 @@ const updateStaticOrder = async (req: Request, res: Response) => {
     const update: any = {};
     if (status) update.status = status;
     if (deliveryPersonnel) update.deliveryPersonnel = deliveryPersonnel;
+    const lockedFee = await staticFeeToLock(oldOrder as any, status);
+    if (lockedFee != null) update["quote.deliveryFeeGhs"] = lockedFee;
 
     const updatedStaticOrder = await StaticOrder.findByIdAndUpdate(
       orderId, 
@@ -244,6 +247,8 @@ export const updateStaticOrderByDelivery = async (req: Request, res: Response) =
         });
       }
       order.set("status", status);
+      const lockedFee = await staticFeeToLock(order as any, status);
+      if (lockedFee != null) order.set("quote.deliveryFeeGhs", lockedFee);
     }
     await order.save();
 

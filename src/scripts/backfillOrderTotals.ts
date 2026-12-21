@@ -19,6 +19,11 @@
  *                          and mobile-money share computed to zero. Historical
  *                          rows only have createdAt, so that is the best
  *                          available approximation of when they were completed.
+ *  5. StaticOrder.quote.deliveryFeeGhs
+ *                        — unquoted static orders fell back to the live default
+ *                          delivery fee, so a Settings change rewrote past
+ *                          rider earnings. The current fee is stamped onto
+ *                          paid/delivered ones.
  *
  * Safe to run repeatedly: every step only touches documents still missing the
  * field. Dry run by default.
@@ -33,6 +38,7 @@ import Order from "../models/order";
 import StaticOrder from "../models/staticOrder";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import { generateTrackingId } from "../utils/tracking";
+import { resolveRiderShareRates } from "../services/weeklyPayouts";
 
 const APPLY = process.argv.includes("--apply");
 
@@ -185,6 +191,32 @@ StaticOrder.phoneNumber — ${docs.length} numeric value(s) to convert`);
   return { matched: docs.length, changed };
 }
 
+async function backfillStaticDeliveryFees() {
+  // Unquoted static orders fell back to the live default delivery fee in every
+  // payout and ledger aggregation, so changing that setting rewrote earnings
+  // for jobs already done. Stamp the current fee onto payable ones.
+  const filter = {
+    status: { $in: ["paid", "delivered"] },
+    "quote.deliveryFeeGhs": { $exists: false },
+  };
+  const pending = await StaticOrder.countDocuments(filter);
+  console.log(`\nStaticOrder.quote.deliveryFeeGhs — ${pending} payable order(s) to backfill`);
+
+  if (pending === 0) return { matched: 0, changed: 0 };
+  const { perOrderBaseFee } = await resolveRiderShareRates();
+  console.log(`   fee to stamp: ₵${perOrderBaseFee}`);
+  if (!APPLY) return { matched: pending, changed: 0 };
+
+  // timestamps: false — payouts bucket jobs by updatedAt, so bumping it would
+  // move historical jobs into the current week.
+  const result = await StaticOrder.updateMany(
+    filter,
+    { $set: { "quote.deliveryFeeGhs": perOrderBaseFee } },
+    { timestamps: false }
+  );
+  return { matched: result.matchedCount, changed: result.modifiedCount };
+}
+
 async function main() {
   await mongoose.connect(MONGO_URI as string);
   console.log(`Connected. Mode: ${APPLY ? "APPLY (writing)" : "DRY RUN (no writes)"}`);
@@ -196,6 +228,7 @@ async function main() {
     const staticCodes = await backfillTrackingIds(StaticOrder, "StaticOrder", "REQ");
     const momoCodes = await backfillTrackingIds(MobileMoneyRequest, "MobileMoneyRequest", "MM");
     const phones = await backfillPhoneNumbers();
+    const staticFees = await backfillStaticDeliveryFees();
 
     console.log("\n─── Summary ───────────────────────────────");
     console.log(`Order.grandTotal              ${orders.changed}/${orders.matched} written`);
@@ -204,6 +237,7 @@ async function main() {
     console.log(`StaticOrder.trackingId        ${staticCodes.changed}/${staticCodes.matched} written`);
     console.log(`MobileMoneyRequest.trackingId ${momoCodes.changed}/${momoCodes.matched} written`);
     console.log(`StaticOrder.phoneNumber       ${phones.changed}/${phones.matched} converted`);
+    console.log(`StaticOrder.quote.deliveryFee ${staticFees.changed}/${staticFees.matched} written`);
     if (!APPLY) console.log("\nDry run — re-run with --apply to write these changes.");
   } finally {
     await mongoose.disconnect();

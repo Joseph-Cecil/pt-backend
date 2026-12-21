@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import bcrypt from "bcryptjs";
 import { z } from "zod";
 import BinRequest, { BIN_STATUSES } from "../models/binRequest";
 import BinCollectorPartner from "../models/binCollectorPartner";
@@ -7,9 +8,8 @@ import { quoteBinFeeGhs } from "../config/binFees";
 import { generateTrackingId } from "../utils/tracking";
 import { toE164Gh } from "../utils/phone";
 import {
-  findPartnerForArea,
+  notifyAllBinCollectorsNewRequest,
   notifyBinCollector,
-  pickTrainedBinCollector,
 } from "../services/binCollector";
 
 const createSchema = z.object({
@@ -81,25 +81,8 @@ export const createBinRequest = async (req: Request, res: Response) => {
       channel: data.channel || "app",
     });
 
-    const trained = await pickTrainedBinCollector(bin.areaName);
-    if (trained) {
-      bin.collectorUser = trained._id;
-      bin.status = "assigned";
-      bin.statusHistory.push({
-        status: "assigned",
-        changedAt: new Date(),
-        note: "Auto-assigned trained collector",
-      });
-      await bin.save();
-    } else {
-      const partner = await findPartnerForArea(bin.areaName);
-      if (partner) {
-        bin.collectorPartner = partner._id;
-        await bin.save();
-      }
-    }
-
-    await notifyBinCollector(bin);
+    // Leave request open (pending) until a bin collector claims it; notify all collectors.
+    await notifyAllBinCollectorsNewRequest(bin);
 
     return res.status(201).json(bin);
   } catch (err: any) {
@@ -310,6 +293,160 @@ export const listCollectorBinFees = async (req: Request, res: Response) => {
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: "Failed" });
+  }
+};
+
+/** Open (unclaimed) bin requests for bin collectors to claim. */
+export const listAvailableBinRequests = async (req: Request, res: Response) => {
+  try {
+    const role = (req as any).role as string;
+    const me = await User.findById((req as any).userId);
+    if (role !== "superadmin" && !me?.get("isBinCollector")) {
+      return res.status(403).json({ message: "Not a bin collector" });
+    }
+    const requests = await BinRequest.find({
+      status: "pending",
+      collectorUser: null,
+      collectorPartner: null,
+    })
+      .sort({ createdAt: -1 })
+      .limit(50);
+    return res.json({ requests });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to load open bin requests" });
+  }
+};
+
+/** Atomic claim of an open bin request by a bin collector. */
+export const claimBinRequest = async (req: Request, res: Response) => {
+  try {
+    const me = await User.findById((req as any).userId);
+    if (!me?.get("isBinCollector")) {
+      return res.status(403).json({ message: "Only bin collectors can claim bin jobs" });
+    }
+    const claimed = await BinRequest.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        status: "pending",
+        collectorUser: null,
+        collectorPartner: null,
+      },
+      {
+        $set: { collectorUser: me._id, status: "assigned" },
+        $push: {
+          statusHistory: {
+            status: "assigned",
+            changedAt: new Date(),
+            note: "Claimed by bin collector",
+          },
+        },
+      },
+      { new: true }
+    );
+    if (!claimed) {
+      return res.status(409).json({ message: "Bin request already claimed or no longer open" });
+    }
+    return res.json(claimed);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to claim bin request" });
+  }
+};
+
+/** Admin: list all bin collectors (and delivery riders eligible to be promoted). */
+export const listBinCollectors = async (_req: Request, res: Response) => {
+  try {
+    const [collectors, riders] = await Promise.all([
+      User.find({ role: "delivery", isBinCollector: true })
+        .select("_id name email phoneNumber areaName isOnline isBinCollector createdAt")
+        .sort({ createdAt: -1 })
+        .lean(),
+      User.find({ role: "delivery", isBinCollector: { $ne: true } })
+        .select("_id name email phoneNumber areaName isOnline")
+        .sort({ name: 1 })
+        .lean(),
+    ]);
+    return res.json({ collectors, riders });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to list bin collectors" });
+  }
+};
+
+const createCollectorSchema = z.object({
+  name: z.string().min(2).max(80),
+  email: z.string().email(),
+  phoneNumber: z.string().min(7).max(20),
+  areaName: z.string().min(2).max(80),
+  password: z.string().min(6).max(100),
+});
+
+/** Admin: create a new bin collector account (role: delivery, isBinCollector: true). */
+export const createBinCollector = async (req: Request, res: Response) => {
+  try {
+    const parsed = createCollectorSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        message: parsed.error.issues[0]?.message || "Invalid collector details",
+      });
+    }
+    const { name, email, phoneNumber, areaName, password } = parsed.data;
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = await User.findOne({ email: normalizedEmail });
+    if (existing) {
+      return res.status(400).json({ message: "User with this email already exists" });
+    }
+    const passwordHash = await bcrypt.hash(password, 10);
+    const collector = await User.create({
+      name: name.trim(),
+      email: normalizedEmail,
+      phoneNumber: phoneNumber.trim(),
+      whatsappNumber: toE164Gh(phoneNumber) || phoneNumber.trim(),
+      areaName: areaName.trim(),
+      passwordHash,
+      role: "delivery",
+      isBinCollector: true,
+      onboardingStatus: "active",
+      isOnline: true,
+    });
+    return res.status(201).json({
+      message: "Bin collector created",
+      collector: {
+        _id: collector._id,
+        name: collector.name,
+        email: collector.email,
+        phoneNumber: collector.phoneNumber,
+        areaName: collector.areaName,
+        isBinCollector: true,
+        isOnline: collector.isOnline,
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to create bin collector" });
+  }
+};
+
+/** Admin: toggle isBinCollector on an existing delivery user. */
+export const toggleBinCollectorFlag = async (req: Request, res: Response) => {
+  try {
+    const user = await User.findOne({ _id: req.params.userId, role: "delivery" });
+    if (!user) return res.status(404).json({ message: "Delivery user not found" });
+    const next =
+      typeof req.body?.isBinCollector === "boolean"
+        ? req.body.isBinCollector
+        : !user.get("isBinCollector");
+    user.set("isBinCollector", next);
+    await user.save();
+    return res.json({
+      _id: user._id,
+      name: user.name,
+      isBinCollector: next,
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to update bin collector" });
   }
 };
 

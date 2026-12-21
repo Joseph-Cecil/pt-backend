@@ -2,6 +2,7 @@ import User from "../models/user";
 import BinCollectorPartner from "../models/binCollectorPartner";
 import { toE164Gh } from "../utils/phone";
 import { enqueueWhatsAppText } from "./whatsappOutbound";
+import { notifyUser } from "../utils/push";
 import { logger } from "../utils/logger";
 
 /**
@@ -101,5 +102,61 @@ export const notifyBinCollector = async (bin: any) => {
   } catch (err) {
     logger.error({ err }, "notifyBinCollector failed");
     return false;
+  }
+};
+
+/**
+ * Broadcast a new open bin request to all bin collectors (in-app + FCM push + WhatsApp).
+ * Request stays pending until a collector claims it.
+ */
+export const notifyAllBinCollectorsNewRequest = async (bin: any) => {
+  try {
+    const collectors = await User.find({
+      role: "delivery",
+      isBinCollector: true,
+    }).select("_id name fcmToken whatsappNumber phoneNumber areaName");
+
+    const load =
+      bin.loadType === "full_skip"
+        ? "full skip"
+        : `${bin.bagCount || 1} bag(s)`;
+    const fee = Number(bin.feeGhs || 0).toFixed(2);
+    const title = `New bin pickup · ${bin.areaName}`;
+    const body = `${bin.landmark} (${load}) — ₵${fee}. Open app to claim.`;
+
+    await Promise.allSettled(
+      collectors.map(async (c: any) => {
+        await notifyUser(c, {
+          title,
+          body,
+          orderId: String(bin._id),
+          type: "new_order",
+          data: { kind: "bin", binId: String(bin._id), trackingId: bin.trackingId || "" },
+        });
+        const raw = c.whatsappNumber || c.phoneNumber;
+        const to = raw ? toE164Gh(String(raw)) : null;
+        if (to) {
+          await enqueueWhatsAppText({
+            toE164: to,
+            text:
+              `New Ago bin request ${bin.trackingId}\n` +
+              `${bin.areaName} · ${bin.landmark}\n` +
+              `${load} · ₵${fee}\n` +
+              `Open the app to claim this pickup.`,
+            relatedOrderId: String(bin._id),
+            relatedKind: "other",
+          });
+        }
+      })
+    );
+
+    if (collectors.length > 0) {
+      bin.collectorNotifiedAt = new Date();
+      await bin.save();
+    }
+    return collectors.length;
+  } catch (err) {
+    logger.error({ err }, "notifyAllBinCollectorsNewRequest failed");
+    return 0;
   }
 };

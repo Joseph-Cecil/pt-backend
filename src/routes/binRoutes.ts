@@ -2,13 +2,18 @@ import { Router } from "express";
 import { authenticate, authorize, optionalAuthenticate } from "../middleware/auth";
 import {
   assignBinCollector,
+  claimBinRequest,
+  createBinCollector,
   createBinRequest,
+  listAvailableBinRequests,
+  listBinCollectors,
   listBinPartners,
   listBinRequests,
   listCollectorBinFees,
   listCollectorBinJobs,
   listMyBinRequests,
   quoteBinFee,
+  toggleBinCollectorFlag,
   trackBinByCode,
   updateBinStatus,
   upsertBinPartner,
@@ -47,10 +52,41 @@ router.get(
   listCollectorBinJobs
 );
 router.get(
+  "/collector/available",
+  authenticate,
+  authorize("delivery", "superadmin"),
+  listAvailableBinRequests
+);
+router.post(
+  "/collector/:id/claim",
+  authenticate,
+  authorize("delivery", "superadmin"),
+  claimBinRequest
+);
+router.get(
   "/collector/fees",
   authenticate,
   authorize("delivery", "superadmin"),
   listCollectorBinFees
+);
+
+router.get(
+  "/collectors",
+  authenticate,
+  authorize("superadmin", "handler"),
+  listBinCollectors
+);
+router.post(
+  "/collectors",
+  authenticate,
+  authorize("superadmin"),
+  createBinCollector
+);
+router.patch(
+  "/collectors/:userId",
+  authenticate,
+  authorize("superadmin"),
+  toggleBinCollectorFlag
 );
 
 router.get(

@@ -450,7 +450,8 @@ const SEED_ADVERTS = [
     redirectLink: "http://localhost:5173/",
     order: 2,
     isActive: true,
-    imageUrl: img("photo-1526367790998-02433a30cd31", 1600),
+    // The Unsplash photo this used went 404; the frontend ships this rider shot.
+    imageUrl: "/home/rider.webp",
   },
 ];
 

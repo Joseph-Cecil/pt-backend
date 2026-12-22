@@ -88,7 +88,7 @@ Insert **three** documents (one at a time):
 
 ```json
 {
-  "imageUrl": "https://images.unsplash.com/photo-1526367790998-02433a30cd31?w=1600&q=80&auto=format&fit=crop",
+  "imageUrl": "/home/rider.webp",
   "title": "Install AGO Deliver for faster orders",
   "redirectLink": "http://localhost:5173/",
   "order": 2,

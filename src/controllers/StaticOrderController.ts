@@ -299,6 +299,76 @@ export const updateStaticOrderByDelivery = async (req: Request, res: Response) =
 const PUBLIC_TRACKING_FIELDS =
   "_id staticOrder deliveryLocation additionalInfo status createdAt updatedAt trackingId voiceNoteUrl photoUrls mediaExpiresAt quote";
 
+// Minimal summary returned for unauthenticated phone-number lookups so a
+// caller who only knows a phone number cannot read addresses, shopping lists,
+// voice notes, or photos.
+const PHONE_LOOKUP_FIELDS =
+  "_id trackingId status createdAt updatedAt quote.status quote.totalGhs";
+
+const PHONE_LOOKUP_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Build candidate stored formats for a Ghanaian (or international) phone number
+ * so "024 123 4567", "+233241234567", and "233241234567" all match cleanly
+ * without using a regex over user input.
+ */
+function phoneCandidates(raw: string): string[] {
+  const trimmed = raw.trim();
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 9 || digits.length > 15) return [];
+
+  const set = new Set<string>([trimmed, digits, `+${digits}`]);
+  // Ghana local/E.164 normalization (0XXXXXXXXX <-> 233XXXXXXXXX <-> +233XXXXXXXXX)
+  if (digits.length === 10 && digits.startsWith("0")) {
+    const rest = digits.slice(1);
+    set.add(`233${rest}`);
+    set.add(`+233${rest}`);
+  } else if (digits.length === 12 && digits.startsWith("233")) {
+    const rest = digits.slice(3);
+    set.add(`0${rest}`);
+    set.add(`+${digits}`);
+  } else if (digits.length === 9) {
+    set.add(`0${digits}`);
+    set.add(`233${digits}`);
+    set.add(`+233${digits}`);
+  }
+  return Array.from(set);
+}
+
+/**
+ * Public: find recent static orders (last 7 days, max 5) by phone number.
+ * Returns summary fields only (no address, list, voice note, or photos).
+ */
+export const trackStaticOrdersByPhone = async (req: Request, res: Response) => {
+  try {
+    const rawPhone = String(req.query.phone || "").trim();
+    const candidates = phoneCandidates(rawPhone);
+    if (candidates.length === 0) {
+      return res.status(400).json({ message: "Enter a valid phone number" });
+    }
+
+    const since = new Date(Date.now() - PHONE_LOOKUP_WINDOW_MS);
+    const orders = await StaticOrder.find({
+      phoneNumber: { $in: candidates },
+      createdAt: { $gte: since },
+    })
+      .select(PHONE_LOOKUP_FIELDS)
+      .sort({ createdAt: -1 })
+      .limit(5);
+
+    if (orders.length === 0) {
+      return res.status(404).json({
+        message: "No recent requests found for that phone number",
+      });
+    }
+
+    return res.json({ orders });
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ message: "Something went wrong" });
+  }
+};
+
 /**
  * Public: track one static order by its tracking code.
  *

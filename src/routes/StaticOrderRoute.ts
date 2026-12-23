@@ -1,9 +1,24 @@
 import express, { Request, Response, NextFunction } from "express";
 import multer from "multer";
-import StaticOrderController, { getMyStaticOrders, trackStaticOrderByCode, getMyStaticOrderHistory, updateStaticOrderByDelivery } from "../controllers/StaticOrderController";
+import rateLimit from "express-rate-limit";
+import StaticOrderController, {
+  getMyStaticOrders,
+  trackStaticOrderByCode,
+  trackStaticOrdersByPhone,
+  getMyStaticOrderHistory,
+  updateStaticOrderByDelivery,
+} from "../controllers/StaticOrderController";
 import { authenticate, authorize, optionalAuthenticate } from "../middleware/auth";
 
 const router = express.Router();
+
+const phoneTrackLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many lookup attempts — please wait a few minutes." },
+});
 
 // Transport ceiling only. The controller enforces the real caps
 // (audio ≤1.2MB; photos are downscaled by Cloudinary + compressed by the
@@ -59,6 +74,7 @@ router.get("/delivery-static-orders", authenticate, authorize("delivery", "super
 router.patch("/delivery-static-orders/:orderId", authenticate, authorize("delivery", "superadmin"), updateStaticOrderByDelivery);
 
 router.get("/track", trackStaticOrderByCode);
+router.get("/track-by-phone", phoneTrackLimiter, trackStaticOrdersByPhone);
 
 router.get("/mine", authenticate, getMyStaticOrderHistory);
 

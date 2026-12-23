@@ -1,0 +1,50 @@
+# Render Blueprint — AgoDeliver backend (Express + TypeScript)
+# Deploy: Render Dashboard -> New -> Blueprint -> select this repo (pt-backend).
+# Secrets marked sync:false must be filled in the dashboard before first deploy.
+# NODE_ENV=production requires FRONTEND_URL (the Render static frontend URL).
+services:
+  - type: web
+    name: agodeliver-backend
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: NODE_ENV
+        value: production
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: FRONTEND_URL
+        sync: false
+      - key: MONGODB_CONNECTION_STRING
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
+      - key: WHATSAPP_TEMPLATES_LIVE
+        value: "false"
+      - key: WHATSAPP_OTP_ENABLED
+        value: "false"

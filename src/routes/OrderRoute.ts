@@ -17,21 +17,21 @@ router.post(
 router.get(
   "/:orderId/cancellation-quote",
   authenticate,
-  authorize("customer", "shop_owner", "superadmin"),
+  authorize("customer", "delivery", "shop_owner", "superadmin"),
   OrderController.getCancellationQuote
 );
 
 router.post(
   "/:orderId/cancel",
   authenticate,
-  authorize("customer", "superadmin"),
+  authorize("customer", "delivery", "shop_owner", "superadmin"),
   OrderController.cancelOrder
 );
 
 router.post(
   "/:orderId/rate",
   authenticate,
-  authorize("customer"),
+  authorize("customer", "delivery", "shop_owner", "superadmin"),
   validateBody(rateOrderSchema),
   OrderController.rateOrder
 );

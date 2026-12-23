@@ -1,6 +1,10 @@
 import mongoose, { Schema } from "mongoose";
 
-export type ReferralCreditKind = "referee_signup" | "referrer_reward" | "referee_reward";
+export type ReferralCreditKind =
+  | "referee_signup"
+  | "referrer_reward"
+  | "referee_reward"
+  | "referrer_qualified";
 
 const referralCreditSchema = new Schema(
   {
@@ -9,7 +13,7 @@ const referralCreditSchema = new Schema(
     order: { type: Schema.Types.ObjectId, ref: "Order", default: null },
     kind: {
       type: String,
-      enum: ["referee_signup", "referrer_reward", "referee_reward"],
+      enum: ["referee_signup", "referrer_reward", "referee_reward", "referrer_qualified"],
       required: true,
     },
     amountGhs: { type: Number, required: true, min: 0 },

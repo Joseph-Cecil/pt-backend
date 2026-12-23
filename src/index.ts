@@ -33,6 +33,7 @@ import scheduledOrderRoutes from "./routes/scheduledOrderRoutes";
 import groupOrderRoutes from "./routes/groupOrderRoutes";
 import shopPayoutRoutes from "./routes/shopPayoutRoutes";
 import binRoutes from "./routes/binRoutes";
+import reviewRoutes from "./routes/reviewRoutes";
 import User from "./models/user";
 import OtpChallenge from "./models/otpChallenge";
 import { csrfOriginCheck } from "./middleware/csrfOrigin";
@@ -67,6 +68,8 @@ const allowedOrigins = [
     env.FRONTEND_URL ?? "http://localhost:5173",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    // Second dev server for a parallel worktree.
+    "http://localhost:5174",
 ].filter(Boolean);
 
 app.use(cors({
@@ -152,6 +155,7 @@ app.use("/api/scheduled-orders", scheduledOrderRoutes);
 app.use("/api/group-orders", groupOrderRoutes);
 app.use("/api/my/payouts", shopPayoutRoutes);
 app.use("/api/bin", binRoutes);
+app.use("/api/reviews", reviewRoutes);
 
 // Unknown API paths return JSON. Express's default is an HTML page, which the
 // client's response.json() turns into an opaque parse error.
@@ -224,6 +228,18 @@ const start = async () => {
         );
     }, 120_000);
     flushTimer.unref();
+
+    // Static-order photos/voice notes are deleted 3 days after creation
+    // (Cloudinary asset + Mongo URL refs) to keep the 512MB DB tiny.
+    const { cleanupExpiredStaticMedia } = await import("./services/staticMediaCleanup");
+    const runMediaCleanup = () =>
+        cleanupExpiredStaticMedia().catch((err) =>
+            logger.warn({ err }, "static media cleanup failed")
+        );
+    const mediaCleanupTimer = setInterval(runMediaCleanup, 6 * 60 * 60 * 1000);
+    mediaCleanupTimer.unref();
+    const mediaCleanupKickoff = setTimeout(runMediaCleanup, 15_000);
+    mediaCleanupKickoff.unref();
 
     const shutdown = async (signal: string) => {
         logger.info({ signal }, "Shutting down");

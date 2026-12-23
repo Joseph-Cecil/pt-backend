@@ -27,8 +27,15 @@ const staticOrderSchema = new mongoose.Schema({
     additionalInfo: {
         type: String
     },
+    // Media retention: Mongo stores ONLY short Cloudinary URLs + public ids
+    // (never file bytes), so this collection stays tiny on the 512MB DB.
+    // mediaExpiresAt = created + 3 days; the cleanup job then deletes the
+    // Cloudinary assets and clears these refs (order record itself is kept).
     voiceNoteUrl: { type: String, default: null },
+    voiceNotePublicId: { type: String, default: null },
     photoUrls: { type: [String], default: [] },
+    photoPublicIds: { type: [String], default: [] },
+    mediaExpiresAt: { type: Date, default: null, index: true },
     quote: {
         goodsEstimateGhs: { type: Number, min: 0 },
         shoppingFeeGhs: { type: Number, min: 0 },

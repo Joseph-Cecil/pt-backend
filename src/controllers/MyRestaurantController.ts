@@ -10,6 +10,8 @@ import { notifyUser } from "../utils/push";
 import { findAreaByIdOrSlugOrName } from "../services/geo";
 import { stampJobTime } from "../services/orderLifecycle";
 import { recomputeVendorRates } from "../services/vendorMetrics";
+import { logAdminAction } from "../utils/audit";
+import { isAssignedTo } from "../utils/jobGuards";
 
 const parseMaybeJson = (value: unknown) => {
   if (value == null) return value;
@@ -381,8 +383,33 @@ const confirmCustomItemPrices = async (req: Request, res: Response) => {
     }
 
     const restaurant = await Restaurant.findById(order.restaurant);
-    if (!restaurant || !restaurant.user || restaurant.user.toString() !== req.userId) {
+    // The route authorizes superadmin and delivery as well as the shop owner;
+    // honour that here so an admin — or the rider standing at the counter —
+    // can confirm prices when the shop isn't watching its dashboard.
+    const role = (req as any).role as string | undefined;
+    const isSuperadmin = role === "superadmin";
+    const isAssignedRider =
+      role === "delivery" && isAssignedTo(order.deliveryPersonnel, String(req.userId));
+    if (
+      !restaurant ||
+      (!isSuperadmin &&
+        !isAssignedRider &&
+        (!restaurant.user || restaurant.user.toString() !== req.userId))
+    ) {
       return res.status(403).json({ message: "Unauthorized" });
+    }
+
+    // A rider may confirm exactly once, while the prices are still awaiting
+    // confirmation — after that the shop/admin path owns any corrections.
+    if (isAssignedRider) {
+      if (!order.get("awaitingPriceConfirmation")) {
+        return res
+          .status(400)
+          .json({ message: "Prices for this order have already been confirmed" });
+      }
+      if (["delivered", "paid", "cancelled", "rejected"].includes(order.status || "")) {
+        return res.status(400).json({ message: "This order can no longer be repriced" });
+      }
     }
 
     const customItems = (order.cartItems || []).filter((i: any) => i.isCustom);
@@ -423,6 +450,24 @@ const confirmCustomItemPrices = async (req: Request, res: Response) => {
     await order.save();
 
     const newTotal = order.get("grandTotal") || 0;
+
+    if (isSuperadmin || isAssignedRider) {
+      await logAdminAction({
+        actor: String((req as any).userId),
+        action: "ORDER_CUSTOM_PRICES_CONFIRMED",
+        targetModel: "Order",
+        targetId: String(order._id),
+        metadata: {
+          confirmedByRole: isAssignedRider ? "delivery" : "superadmin",
+          previousTotalGhs: previousTotal,
+          newTotalGhs: newTotal,
+          shopId: String(restaurant._id),
+          prices,
+        },
+        ip: req.ip,
+      });
+    }
+
     notifyCustomerOfPriceChange(order, previousTotal, newTotal).catch((e) =>
       console.error("Failed to notify customer of confirmed prices", e)
     );

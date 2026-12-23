@@ -9,13 +9,14 @@ import SystemSetting from "../models/systemSetting";
 import { AD_RATE_CARD_GHS, AD_SLOT_WEEKS_AHEAD, AD_SOURCE_COOKIE, type AdPlacement } from "../config/adRates";
 import { findAreaByIdOrSlugOrName } from "../services/geo";
 import {
+  campaignAreaMatches,
   deriveCampaignStatus,
   eligibleForWhatsAppBlast,
   isAdPlacement,
   isServable,
   normalizeCampaignArea,
-  pickServedCampaign,
   priceForPlacement,
+  rankServedCampaigns,
   slotTakenBy,
   upcomingWeeks,
 } from "../services/ads";
@@ -38,9 +39,11 @@ const publicCampaign = (campaign: {
   headline: string;
   startsAt: Date;
   endsAt: Date;
-  vendor?: { _id?: unknown; restaurantName?: string } | unknown;
+  vendor?: { _id?: unknown; restaurantName?: string; areaName?: string } | unknown;
 }) => {
-  const vendor = campaign.vendor as { _id?: unknown; restaurantName?: string } | undefined;
+  const vendor = campaign.vendor as
+    | { _id?: unknown; restaurantName?: string; areaName?: string }
+    | undefined;
   const vendorId =
     vendor && typeof vendor === "object" && vendor._id
       ? String(vendor._id)
@@ -57,6 +60,7 @@ const publicCampaign = (campaign: {
     endsAt: campaign.endsAt,
     vendorId,
     restaurantName: vendor?.restaurantName || null,
+    vendorAreaName: vendor?.areaName || null,
   };
 };
 
@@ -176,11 +180,11 @@ export const serveAd = async (req: Request, res: Response) => {
       endsAt: { $gte: now },
       status: { $in: ["scheduled", "running"] },
     })
-      .populate("vendor", "restaurantName")
+      .populate("vendor", "restaurantName areaName")
       .lean();
 
-    const eligible = candidates.filter((c) =>
-      isServable(
+    const eligible = candidates.filter((c) => {
+      const servable = isServable(
         {
           placement: c.placement,
           area: c.area ?? null,
@@ -191,10 +195,16 @@ export const serveAd = async (req: Request, res: Response) => {
           impressions: c.impressions,
         },
         { placement, area: queryArea, now, whatsappVendorOffers }
-      )
-    );
+      );
+      if (!servable) return false;
+      // Home plate is Accra-wide stock, but the hero only shows adverts from
+      // shops in the selected delivery area (see campaignAreaMatches).
+      if (placement !== "home_plate") return true;
+      const vendor = c.vendor as { areaName?: string } | undefined;
+      return campaignAreaMatches(c.area ?? null, vendor?.areaName, queryArea);
+    });
 
-    const served = pickServedCampaign(
+    const servedCampaigns = rankServedCampaigns(
       eligible as Array<{
         placement: string;
         area: string | null;
@@ -208,13 +218,17 @@ export const serveAd = async (req: Request, res: Response) => {
         headline: string;
         vendor?: unknown;
       }>
-    );
+    ).slice(0, 3);
+    const served = servedCampaigns[0] ?? null;
     if (!served) {
-      return res.json({ campaign: null });
+      return res.json({ campaign: null, campaigns: [] });
     }
 
     res.cookie(AD_SOURCE_COOKIE, String(served._id), SOURCE_COOKIE_OPTIONS);
-    return res.json({ campaign: publicCampaign(served) });
+    return res.json({
+      campaign: publicCampaign(served),
+      campaigns: servedCampaigns.map((c) => publicCampaign(c)),
+    });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: "Could not serve an advert" });

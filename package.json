@@ -12,7 +12,7 @@
     "seed:redesign": "npx ts-node src/scripts/seedRedesignSandbox.ts",
     "backfill:totals": "npx ts-node src/scripts/backfillOrderTotals.ts",
     "worker": "npx ts-node src/worker.ts",
-    "test": "node --require ts-node/register --test src/utils/jobGuards.test.ts src/config/launchGeo.test.ts src/services/orderLifecycle.test.ts src/services/shopSearch.test.ts src/utils/otp.test.ts src/services/ads.test.ts src/services/phase7.services.test.ts src/services/referral.test.ts src/services/shopPayouts.test.ts src/services/handlerOps.test.ts src/services/adminOverview.test.ts src/services/whatsappPreview.test.ts src/services/whatsappChannel.test.ts src/services/binFees.test.ts src/middleware/csrfOrigin.test.ts"
+    "test": "node --require ts-node/register --test src/utils/jobGuards.test.ts src/config/launchGeo.test.ts src/services/orderLifecycle.test.ts src/services/shopSearch.test.ts src/utils/otp.test.ts src/services/ads.test.ts src/services/phase7.services.test.ts src/services/referral.test.ts src/services/shopPayouts.test.ts src/services/handlerOps.test.ts src/services/adminOverview.test.ts src/services/whatsappPreview.test.ts src/services/whatsappChannel.test.ts src/services/binFees.test.ts src/middleware/csrfOrigin.test.ts src/services/staticMediaCleanup.test.ts"
   },
   "author": "Joseph Cecil Odoi",
   "license": "ISC",

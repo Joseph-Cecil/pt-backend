@@ -63,6 +63,10 @@ const userSchema = new mongoose.Schema({
         default: 0,
         min: 0,
     },
+    referralFirstOrderDiscountUsed: {
+        type: Boolean,
+        default: false,
+    },
     referralCode: {
         type: String,
         unique: true,

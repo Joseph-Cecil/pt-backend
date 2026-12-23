@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import Restaurant from "../models/restaurant";
 import User from "../models/user";
 import Order from "../models/order";
+import Review from "../models/review";
 import { sendNewOrderNotifications, sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import { NotServiceableError, quoteDeliveryFeeGhs } from "../utils/deliveryFees";
 import { canDeliveryTransition, isTerminalOrderStatus, isValidStatus } from "../utils/orderStatus";
@@ -10,7 +11,13 @@ import { isAssignedTo, paidAmountAllowed } from "../utils/jobGuards";
 import { safeCaseInsensitiveRegex } from "../utils/regex";
 import { getPagination } from "../utils/pagination";
 import { findAreaByIdOrSlugOrName } from "../services/geo";
-import { cancellationQuoteFor, grantLoyaltyOnDelivered, stampJobTime } from "../services/orderLifecycle";
+import {
+  cancellationQuoteFor,
+  customerCanCancelOrder,
+  CUSTOMER_CANCEL_LOCKED_MESSAGE,
+  grantLoyaltyOnDelivered,
+  stampJobTime,
+} from "../services/orderLifecycle";
 import SavedAddress from "../models/savedAddress";
 import { resolveAttributedCampaign, bumpAttributedOrder } from "./AdsController";
 import { AD_SOURCE_COOKIE } from "../config/adRates";
@@ -232,8 +239,9 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Tip is too large" });
     }
 
+    const sameNeighbourhood = String(deliverTo._id) === String(sellerArea._id);
     let loyaltyCreditApplied = false;
-    if (deliveryFee > 0) {
+    if (deliveryFee > 0 && sameNeighbourhood) {
       const credited = await User.findOneAndUpdate(
         { _id: req.userId, freeDeliveryCredits: { $gt: 0 } },
         { $inc: { freeDeliveryCredits: -1 } },
@@ -242,6 +250,31 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       if (credited) {
         deliveryFee = 0;
         loyaltyCreditApplied = true;
+      }
+    }
+
+    // Referred friend gets the admin-configured % off delivery on their first order.
+    if (deliveryFee > 0 && !loyaltyCreditApplied) {
+      const {
+        getReferralFirstOrderDiscountPct,
+        computeReferralFirstOrderDeliveryFee,
+      } = await import("../services/referral");
+      const discountPct = await getReferralFirstOrderDiscountPct();
+      if (discountPct > 0) {
+        const referredFirst = await User.findOneAndUpdate(
+          {
+            _id: req.userId,
+            referredBy: { $ne: null },
+            referralFirstOrderDiscountUsed: { $ne: true },
+            completedOrdersCount: 0,
+          },
+          { $set: { referralFirstOrderDiscountUsed: true } },
+          { new: true }
+        );
+        if (referredFirst) {
+          const { finalFee } = computeReferralFirstOrderDeliveryFee(deliveryFee, discountPct);
+          deliveryFee = finalFee;
+        }
       }
     }
 
@@ -321,14 +354,18 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       await bumpAttributedOrder(attributedCampaignId);
     }
 
-    // Prefer a rider whose home area is the seller's or the customer's, then
-    // anyone rostered on the cluster — not a random rider in the whole country.
+    // Prefer an ONLINE rider whose home area is the seller's or the customer's,
+    // then anyone rostered on the cluster — not a random rider in the whole
+    // country, and never someone who is offline (they would never see it in
+    // Offers). If nobody is online, the order stays unassigned and appears in
+    // Offers for whoever comes online first.
     try {
       const area = checkoutSessionRequest.deliveryDetails?.areaName;
       let deliveryUser = null;
 
       const prefer = {
         role: "delivery",
+        isOnline: true,
         $or: [
           { homeAreaId: sellerArea._id },
           { homeAreaId: deliverTo._id },
@@ -340,16 +377,17 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       if (!deliveryUser && area) {
         deliveryUser = await User.findOne({
           role: "delivery",
+          isOnline: true,
           areaName: safeCaseInsensitiveRegex(area),
         });
       }
 
       if (!deliveryUser) {
-        const allDeliveryPersonnel = await User.find({ role: "delivery" });
-        if (allDeliveryPersonnel.length > 0) {
+        const onlineDeliveryPersonnel = await User.find({ role: "delivery", isOnline: true });
+        if (onlineDeliveryPersonnel.length > 0) {
           deliveryUser =
-            allDeliveryPersonnel[
-            Math.floor(Math.random() * allDeliveryPersonnel.length)
+            onlineDeliveryPersonnel[
+            Math.floor(Math.random() * onlineDeliveryPersonnel.length)
             ];
         }
       }
@@ -361,7 +399,7 @@ const createCheckoutSession = async (req: Request, res: Response) => {
           `✅ Order auto-assigned to ${deliveryUser.email || deliveryUser.name}`
         );
       } else {
-        console.log("⚠️ No delivery personnel available for assignment");
+        console.log("⚠️ No rider online — order left unassigned for Offers");
       }
     } catch (autoErr) {
       console.log("❌ Auto-assign failed", autoErr);
@@ -454,7 +492,16 @@ const getCancellationQuote = async (req: Request, res: Response) => {
       return res.sendStatus(403);
     }
     if (order.get("cancellation")?.cancelledAt) {
-      return res.status(400).json({ message: "Order already cancelled" });
+      return res.status(400).json({ message: "Order already cancelled", cancellable: false });
+    }
+    if (
+      role !== "superadmin" &&
+      !customerCanCancelOrder({
+        status: order.status || undefined,
+        awaitingPriceConfirmation: Boolean(order.get("awaitingPriceConfirmation")),
+      })
+    ) {
+      return res.status(400).json({ message: CUSTOMER_CANCEL_LOCKED_MESSAGE, cancellable: false });
     }
     return res.json(
       cancellationQuoteFor({
@@ -463,6 +510,7 @@ const getCancellationQuote = async (req: Request, res: Response) => {
         deliveryFee: order.deliveryFee ?? undefined,
         tipGhs: (order as any).tipGhs ?? undefined,
         grandTotal: order.grandTotal ?? undefined,
+        awaitingPriceConfirmation: Boolean(order.get("awaitingPriceConfirmation")),
       })
     );
   } catch (err) {
@@ -484,6 +532,18 @@ const cancelOrder = async (req: Request, res: Response) => {
     if (isTerminalOrderStatus(order.status)) {
       return res.status(400).json({ message: "This order can no longer be cancelled" });
     }
+    // Customers lose self-service cancel once the shop accepts (except while
+    // custom-item prices are unconfirmed). Superadmin keeps an override so
+    // support can still cancel for genuine problems.
+    if (
+      (req as any).role !== "superadmin" &&
+      !customerCanCancelOrder({
+        status: order.status || undefined,
+        awaitingPriceConfirmation: Boolean(order.get("awaitingPriceConfirmation")),
+      })
+    ) {
+      return res.status(400).json({ message: CUSTOMER_CANCEL_LOCKED_MESSAGE, cancellable: false });
+    }
 
     const quote = cancellationQuoteFor({
       status: order.status || undefined,
@@ -491,6 +551,7 @@ const cancelOrder = async (req: Request, res: Response) => {
       deliveryFee: order.deliveryFee ?? undefined,
       tipGhs: (order as any).tipGhs ?? undefined,
       grandTotal: order.grandTotal ?? undefined,
+      awaitingPriceConfirmation: Boolean(order.get("awaitingPriceConfirmation")),
     });
 
     const reason = String(req.body.reason || "").trim().slice(0, 200);
@@ -522,22 +583,61 @@ const cancelOrder = async (req: Request, res: Response) => {
 const rateOrder = async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
-    const { score, comment } = req.body as { score: number; comment?: string };
-    const order = await Order.findById(orderId);
+    const { score, comment, riderScore, riderComment } = req.body as {
+      score: number;
+      comment?: string;
+      riderScore?: number;
+      riderComment?: string;
+    };
+    const order = await Order.findById(orderId).populate("restaurant", "restaurantName areaName");
     if (!order) return res.sendStatus(404);
     if (order.user?.toString() !== (req as any).userId)
       return res.sendStatus(403);
     if (order.status !== "delivered")
       return res.status(400).json({ message: "Order not delivered yet" });
-    order.rating = { score, comment, createdAt: new Date() } as any;
-    if (typeof (req.body as any).riderScore === "number") {
+
+    const cleanComment = typeof comment === "string" ? comment.trim() : "";
+    order.rating = { score, comment: cleanComment || undefined, createdAt: new Date() } as any;
+    if (typeof riderScore === "number") {
       (order as any).riderRating = {
-        score: (req.body as any).riderScore,
-        comment: (req.body as any).riderComment,
+        score: riderScore,
+        comment: typeof riderComment === "string" ? riderComment.trim() || undefined : undefined,
         createdAt: new Date(),
       };
     }
     await order.save();
+
+    // If the customer wrote a review comment, create/update a pending Review
+    // for admin moderation so approved reviews appear on the home & reviews pages.
+    if (cleanComment.length >= 3) {
+      const user = await User.findById(order.user).select("name areaName").lean();
+      const restaurantDoc = order.restaurant as any;
+      const authorName =
+        (order.deliveryDetails as any)?.name || user?.name || "AgoDeliver customer";
+      const areaName =
+        (order.deliveryDetails as any)?.areaName ||
+        restaurantDoc?.areaName ||
+        user?.areaName ||
+        undefined;
+
+      await Review.findOneAndUpdate(
+        { order: order._id },
+        {
+          user: order.user,
+          order: order._id,
+          restaurant: restaurantDoc?._id || order.restaurant || null,
+          authorName: String(authorName).slice(0, 80),
+          shopName: restaurantDoc?.restaurantName || undefined,
+          areaName,
+          score,
+          riderScore: typeof riderScore === "number" ? riderScore : undefined,
+          comment: cleanComment.slice(0, 1000),
+          verifiedOrder: true,
+          status: "pending",
+        },
+        { upsert: true, new: true }
+      );
+    }
 
     console.log(`⭐ Order ${orderId} rated: ${score}/5`);
 

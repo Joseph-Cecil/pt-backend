@@ -25,39 +25,64 @@ const createStaticOrder = async (req: Request, res: Response) => {
       deliveryLocation,
       additionalInfo,
       voiceNoteUrl,
+      voiceNotePublicId,
       photoUrls,
+      photoPublicIds,
     } = req.body;
-    if (!staticOrder && !voiceNoteUrl) {
-      return res.status(400).json({ message: "Required fields are missing" });
-    }
     if (!name || !phoneNumber || !deliveryLocation) {
       return res.status(400).json({ message: "Required fields are missing" });
     }
 
-    const photos = Array.isArray(photoUrls)
-      ? photoUrls.filter((u: unknown) => typeof u === "string").slice(0, 5)
-      : [];
+    const isShortHttpsUrl = (u: unknown): u is string =>
+      typeof u === "string" && /^https:\/\//i.test(u) && u.length < 2048;
 
-    const safeVoice =
-      typeof voiceNoteUrl === "string" &&
-      /^https:\/\//i.test(voiceNoteUrl) &&
-      voiceNoteUrl.length < 2048
-        ? voiceNoteUrl
+    // Mongo stores URL strings only (never bytes) — see staticOrder model.
+    const photos = (Array.isArray(photoUrls) ? photoUrls : [])
+      .filter(isShortHttpsUrl)
+      .slice(0, 5);
+    const photoIds = (Array.isArray(photoPublicIds) ? photoPublicIds : [])
+      .filter(
+        (p: unknown): p is string =>
+          typeof p === "string" && p.length > 0 && p.length < 300
+      )
+      .slice(0, photos.length);
+
+    const safeVoice = isShortHttpsUrl(voiceNoteUrl) ? voiceNoteUrl : null;
+    const safeVoicePublicId =
+      safeVoice &&
+      typeof voiceNotePublicId === "string" &&
+      voiceNotePublicId.length > 0 &&
+      voiceNotePublicId.length < 300
+        ? voiceNotePublicId
         : null;
 
-    if (!String(staticOrder).trim() && !safeVoice) {
-      return res.status(400).json({ message: "Type a list or attach a voice note" });
+    const listText = typeof staticOrder === "string" ? staticOrder.trim() : "";
+    if (!listText && !safeVoice && photos.length === 0) {
+      return res
+        .status(400)
+        .json({ message: "Type a list, leave a voice note, or attach a photo" });
     }
 
+    const hasMedia = Boolean(safeVoice || photos.length > 0);
     const newStaticOrder = new StaticOrder({
-      staticOrder: String(staticOrder || "(Voice note — listen to recording)").slice(0, 2000),
+      staticOrder: String(
+        listText ||
+          (safeVoice
+            ? "(Voice note — listen to recording)"
+            : "(Photo — see attached pictures)")
+      ).slice(0, 2000),
       name,
       phoneNumber,
       location,
       deliveryLocation,
       additionalInfo,
       voiceNoteUrl: safeVoice,
+      voiceNotePublicId: safeVoicePublicId,
       photoUrls: photos,
+      photoPublicIds: photoIds,
+      mediaExpiresAt: hasMedia
+        ? new Date(Date.now() + 3 * 24 * 60 * 60 * 1000)
+        : null,
       status: "pending",
       trackingId: generateTrackingId("REQ"),
       user: (req as any).userId || null,
@@ -272,7 +297,7 @@ export const updateStaticOrderByDelivery = async (req: Request, res: Response) =
 // the customer's name and phone number — the point of tracking is progress, and
 // a tracking response is the wrong place to re-disclose personal details.
 const PUBLIC_TRACKING_FIELDS =
-  "_id staticOrder deliveryLocation additionalInfo status createdAt updatedAt trackingId voiceNoteUrl photoUrls quote";
+  "_id staticOrder deliveryLocation additionalInfo status createdAt updatedAt trackingId voiceNoteUrl photoUrls mediaExpiresAt quote";
 
 /**
  * Public: track one static order by its tracking code.
@@ -429,6 +454,11 @@ export const uploadStaticMedia = async (req: Request, res: Response) => {
         message: "Voice note too large — keep it under 30 seconds",
       });
     }
+    if (isImage && file.size > 8_000_000) {
+      return res.status(400).json({
+        message: "Photo too large — please use a smaller photo",
+      });
+    }
 
     const dataURI = `data:${file.mimetype};base64,${file.buffer.toString("base64")}`;
 
@@ -450,15 +480,25 @@ export const uploadStaticMedia = async (req: Request, res: Response) => {
         url: upload.secure_url,
         bytes: upload.bytes,
         duration: upload.duration,
+        publicId: upload.public_id,
+        resourceType: upload.resource_type,
       });
     }
 
     const upload = await cloudinary.uploader.upload(dataURI, {
       folder: "static-orders",
       resource_type: "image",
+      // Downscale before storage so Cloudinary (and bandwidth) stay small;
+      // Mongo only ever keeps the resulting URL + public id.
+      format: "jpg",
       transformation: [{ width: 1280, crop: "limit", quality: "auto:good" }],
     });
-    return res.status(201).json({ url: upload.secure_url, bytes: upload.bytes });
+    return res.status(201).json({
+      url: upload.secure_url,
+      bytes: upload.bytes,
+      publicId: upload.public_id,
+      resourceType: upload.resource_type,
+    });
   } catch (error: any) {
     console.error("uploadStaticMedia", error);
     return res.status(500).json({ message: "Upload failed" });

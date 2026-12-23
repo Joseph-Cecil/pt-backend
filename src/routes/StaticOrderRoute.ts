@@ -5,9 +5,12 @@ import { authenticate, authorize, optionalAuthenticate } from "../middleware/aut
 
 const router = express.Router();
 
+// Transport ceiling only. The controller enforces the real caps
+// (audio ≤1.2MB; photos are downscaled by Cloudinary + compressed by the
+// client before upload) and nothing but a Cloudinary URL is saved to Mongo.
 const mediaUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 1_500_000 },
+  limits: { fileSize: 8_000_000 },
   fileFilter: (_req, file, cb) => {
     const ok =
       file.mimetype.startsWith("image/") ||

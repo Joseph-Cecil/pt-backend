@@ -1,6 +1,36 @@
 import Settings from "../models/settings";
 import { PAYOUT_CONFIG } from "../config/payoutConfig";
 
+export type GasCylinderOption = {
+  size: string;
+  fullPriceGhs: number;
+};
+
+export const DEFAULT_GAS_CYLINDERS: GasCylinderOption[] = [
+  { size: "3kg", fullPriceGhs: 25 },
+  { size: "6kg", fullPriceGhs: 50 },
+  { size: "12.5kg", fullPriceGhs: 120 },
+  { size: "25kg", fullPriceGhs: 230 },
+  { size: "50kg", fullPriceGhs: 450 },
+];
+
+export const normalizeGasCylinders = (raw: unknown): GasCylinderOption[] => {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: GasCylinderOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const size = String((item as any).size || "").trim();
+    const price = Number((item as any).fullPriceGhs);
+    if (!size || size.length > 32 || !Number.isFinite(price) || price <= 0) continue;
+    const key = size.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ size, fullPriceGhs: Math.round(price * 100) / 100 });
+  }
+  return out;
+};
+
 export type ServiceFeeConfig = {
   shopDeliveryFeeGhs: number;
   gasDeliveryFeeGhs: number;
@@ -10,6 +40,7 @@ export type ServiceFeeConfig = {
   momoFeePct: number;
   momoFeeFloorGhs: number;
   momoFeeCapGhs: number;
+  gasCylinders: GasCylinderOption[];
 };
 
 const defaults: ServiceFeeConfig = {
@@ -21,6 +52,7 @@ const defaults: ServiceFeeConfig = {
   momoFeePct: 3,
   momoFeeFloorGhs: 1,
   momoFeeCapGhs: 20,
+  gasCylinders: DEFAULT_GAS_CYLINDERS,
 };
 
 const num = (v: unknown, fallback: number) =>
@@ -30,10 +62,11 @@ const num = (v: unknown, fallback: number) =>
 export const resolveServiceFeeConfig = async (): Promise<ServiceFeeConfig> => {
   const s = await Settings.findOne()
     .select(
-      "defaultDeliveryFee gasDeliveryFeeGhs wellnessDeliveryFeeGhs staticDeliveryFeeGhs staticShoppingFeeGhs momoFeePct momoFeeFloorGhs momoFeeCapGhs"
+      "defaultDeliveryFee gasDeliveryFeeGhs wellnessDeliveryFeeGhs staticDeliveryFeeGhs staticShoppingFeeGhs momoFeePct momoFeeFloorGhs momoFeeCapGhs gasCylinderPricesGhs"
     )
     .lean();
   const row = s as any;
+  const parsedCylinders = normalizeGasCylinders(row?.gasCylinderPricesGhs);
   return {
     shopDeliveryFeeGhs: num(row?.defaultDeliveryFee, defaults.shopDeliveryFeeGhs),
     gasDeliveryFeeGhs: num(row?.gasDeliveryFeeGhs, defaults.gasDeliveryFeeGhs),
@@ -43,5 +76,6 @@ export const resolveServiceFeeConfig = async (): Promise<ServiceFeeConfig> => {
     momoFeePct: num(row?.momoFeePct, defaults.momoFeePct),
     momoFeeFloorGhs: num(row?.momoFeeFloorGhs, defaults.momoFeeFloorGhs),
     momoFeeCapGhs: num(row?.momoFeeCapGhs, defaults.momoFeeCapGhs),
+    gasCylinders: parsedCylinders.length > 0 ? parsedCylinders : DEFAULT_GAS_CYLINDERS,
   };
 };

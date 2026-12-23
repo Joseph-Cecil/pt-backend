@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { AD_RATE_CARD_GHS } from "../config/adRates";
 import {
   areaMatchesServe,
+  campaignAreaMatches,
   deriveCampaignStatus,
   eligibleForWhatsAppBlast,
   isServable,
   normalizeCampaignArea,
   pickServedCampaign,
   priceForPlacement,
+  rankServedCampaigns,
   rangesOverlap,
   slotTakenBy,
   upcomingWeeks,
@@ -125,6 +127,34 @@ test("serve rotates toward the campaign with fewer impressions", () => {
   };
   const b = { ...a, impressions: 2, startsAt: new Date("2026-09-15") };
   assert.equal(pickServedCampaign([a, b]), b);
+});
+
+test("home hero only serves shops in the selected delivery area", () => {
+  // No area picked: Accra-wide home plate serves anywhere.
+  assert.equal(campaignAreaMatches(null, "Tesano", ""), true);
+  assert.equal(campaignAreaMatches(null, "Tesano", null), true);
+  // Shop in the picked area serves; a shop elsewhere does not leak in.
+  assert.equal(campaignAreaMatches(null, "Palas Town", "Palas Town"), true);
+  assert.equal(campaignAreaMatches(null, "Tesano", "Palas Town"), false);
+  // A campaign naming the area matches directly, case aside.
+  assert.equal(campaignAreaMatches("palas town", "Tesano", "Palas Town"), true);
+  assert.equal(campaignAreaMatches("Tesano", null, "Palas Town"), false);
+  // Legacy rows with no area anywhere keep the old Accra-wide behaviour.
+  assert.equal(campaignAreaMatches(null, null, "Palas Town"), true);
+});
+
+test("served campaigns rank by fewest impressions then earliest start", () => {
+  const base = {
+    placement: "home_plate" as const,
+    area: null,
+    paymentStatus: "paid",
+    status: "running",
+  };
+  const a = { ...base, startsAt: new Date("2026-09-14"), endsAt: new Date("2026-09-21"), impressions: 40 };
+  const b = { ...base, startsAt: new Date("2026-09-15"), endsAt: new Date("2026-09-22"), impressions: 2 };
+  const c = { ...base, startsAt: new Date("2026-09-13"), endsAt: new Date("2026-09-20"), impressions: 2 };
+  assert.deepEqual(rankServedCampaigns([a, b, c]), [c, b, a]);
+  assert.deepEqual(rankServedCampaigns([]), []);
 });
 
 test("ranges overlap when windows cross", () => {

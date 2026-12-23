@@ -138,3 +138,33 @@ export const pickServedCampaign = <T extends CampaignLike>(campaigns: T[]): T | 
   return a.startsAt.getTime() - b.startsAt.getTime();
   })[0];
 };
+
+/** Rotation order for serving several adverts at once (fewest impressions first). */
+export const rankServedCampaigns = <T extends CampaignLike>(campaigns: T[]): T[] =>
+  [...campaigns].sort((a, b) => {
+    const ai = a.impressions ?? 0;
+    const bi = b.impressions ?? 0;
+    if (ai !== bi) return ai - bi;
+    return a.startsAt.getTime() - b.startsAt.getTime();
+  });
+
+/**
+ * Home-plate adverts are Accra-wide (no campaign area), so the homepage hero
+ * additionally requires the advertiser's shop to be in the selected delivery
+ * area when one is picked. Campaigns that do name the area match directly.
+ * Legacy rows with neither area keep the old Accra-wide behaviour.
+ */
+export const campaignAreaMatches = (
+  campaignArea: string | null | undefined,
+  vendorAreaName: string | null | undefined,
+  queryArea: string | null | undefined
+): boolean => {
+  const query = (queryArea || "").trim().toLowerCase();
+  if (!query) return true;
+  const campaign = (campaignArea || "").trim().toLowerCase();
+  if (campaign && campaign === query) return true;
+  const vendor = (vendorAreaName || "").trim().toLowerCase();
+  if (vendor && vendor === query) return true;
+  if (!campaign && !vendor) return true;
+  return false;
+};

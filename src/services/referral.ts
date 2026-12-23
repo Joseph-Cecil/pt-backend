@@ -1,10 +1,42 @@
 import mongoose from "mongoose";
 import User from "../models/user";
 import ReferralCredit from "../models/referralCredit";
+import Settings from "../models/settings";
 
 export const REFERRAL_CREDIT_GHS = 10;
+export const REFERRALS_PER_FREE_DELIVERY = 2;
+export const DEFAULT_REFERRAL_FIRST_ORDER_DISCOUNT_PCT = 50;
 
-/** ₵10 to referee + ₵10 to referrer on the referee's first delivered shop order. */
+export const clampDiscountPct = (value: unknown): number => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_REFERRAL_FIRST_ORDER_DISCOUNT_PCT;
+  return Math.max(0, Math.min(100, Math.round(n * 100) / 100));
+};
+
+export const computeReferralFirstOrderDeliveryFee = (
+  deliveryFee: number,
+  discountPct: number
+): { finalFee: number; discountGhs: number } => {
+  const fee = Math.max(0, Number(deliveryFee) || 0);
+  const pct = clampDiscountPct(discountPct);
+  const discountGhs = Math.round(fee * (pct / 100) * 100) / 100;
+  const finalFee = Math.max(0, Math.round((fee - discountGhs) * 100) / 100);
+  return { finalFee, discountGhs };
+};
+
+export const getReferralFirstOrderDiscountPct = async (): Promise<number> => {
+  const settings = await Settings.findOne().sort({ updatedAt: -1 }).select("referralFirstOrderDeliveryDiscountPct").lean<{ referralFirstOrderDeliveryDiscountPct?: number } | null>();
+  if (settings && typeof settings.referralFirstOrderDeliveryDiscountPct === "number") {
+    return clampDiscountPct(settings.referralFirstOrderDeliveryDiscountPct);
+  }
+  return DEFAULT_REFERRAL_FIRST_ORDER_DISCOUNT_PCT;
+};
+
+/**
+ * Every 2 referred friends whose first order is delivered earns the referrer
+ * 1 free same-neighbourhood delivery credit. The referred friend gets the
+ * configured % off delivery on their first order at checkout.
+ */
 export const grantReferralOnFirstDelivered = async (userId: unknown): Promise<void> => {
   if (!userId) return;
   const id =
@@ -18,8 +50,9 @@ export const grantReferralOnFirstDelivered = async (userId: unknown): Promise<vo
   if (!referrerId) return;
 
   const already = await ReferralCredit.findOne({
-    user: user._id,
-    kind: "referee_reward",
+    user: referrerId,
+    counterpart: user._id,
+    kind: "referrer_qualified",
   });
   if (already) return;
 
@@ -28,24 +61,28 @@ export const grantReferralOnFirstDelivered = async (userId: unknown): Promise<vo
   if (completed !== 1) return;
 
   await ReferralCredit.create({
-    user: user._id,
-    counterpart: referrerId,
-    kind: "referee_reward",
-    amountGhs: REFERRAL_CREDIT_GHS,
-  });
-  await ReferralCredit.create({
     user: referrerId,
     counterpart: user._id,
-    kind: "referrer_reward",
-    amountGhs: REFERRAL_CREDIT_GHS,
+    kind: "referrer_qualified",
+    amountGhs: 0,
   });
 
-  user.set("freeDeliveryCredits", (user.get("freeDeliveryCredits") || 0) + 1);
-  await user.save();
-
-  await User.findByIdAndUpdate(referrerId, {
-    $inc: { freeDeliveryCredits: 1 },
+  const qualifiedCount = await ReferralCredit.countDocuments({
+    user: referrerId,
+    kind: "referrer_qualified",
   });
+
+  if (qualifiedCount > 0 && qualifiedCount % REFERRALS_PER_FREE_DELIVERY === 0) {
+    await ReferralCredit.create({
+      user: referrerId,
+      counterpart: user._id,
+      kind: "referrer_reward",
+      amountGhs: 0,
+    });
+    await User.findByIdAndUpdate(referrerId, {
+      $inc: { freeDeliveryCredits: 1 },
+    });
+  }
 };
 
 export const applyReferralCode = async (
@@ -68,18 +105,21 @@ export const applyReferralCode = async (
 };
 
 export const referralStatsFor = async (userId: string) => {
-  const friends = await User.countDocuments({ referredBy: userId });
-  const earned = await ReferralCredit.aggregate([
-    {
-      $match: {
-        user: new mongoose.Types.ObjectId(userId),
-        kind: "referrer_reward",
-      },
-    },
-    { $group: { _id: null, total: { $sum: "$amountGhs" } } },
-  ]);
+  const uid = new mongoose.Types.ObjectId(userId);
+  const [friends, qualifiedReferrals, freeDeliveriesEarned, refereeFirstOrderDiscountPct] =
+    await Promise.all([
+      User.countDocuments({ referredBy: userId }),
+      ReferralCredit.countDocuments({ user: uid, kind: "referrer_qualified" }),
+      ReferralCredit.countDocuments({ user: uid, kind: "referrer_reward" }),
+      getReferralFirstOrderDiscountPct(),
+    ]);
   return {
     friendsJoined: friends,
-    earnedGhs: earned[0]?.total || 0,
+    qualifiedReferrals,
+    freeDeliveriesEarned,
+    towardNextFreeDelivery: qualifiedReferrals % REFERRALS_PER_FREE_DELIVERY,
+    referralsNeeded: REFERRALS_PER_FREE_DELIVERY,
+    refereeFirstOrderDiscountPct,
+    earnedGhs: freeDeliveriesEarned * REFERRAL_CREDIT_GHS,
   };
 };

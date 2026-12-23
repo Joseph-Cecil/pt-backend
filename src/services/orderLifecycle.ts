@@ -35,12 +35,42 @@ export const grantLoyaltyOnDelivered = async (userId: unknown): Promise<void> =>
   await grantReferralOnFirstDelivered(user._id);
 };
 
+/** Statuses in which the shop has not yet accepted — the customer can still cancel freely. */
+export const CUSTOMER_CANCELLABLE_STATUSES = ["pending", "placed"] as const;
+
+const CANCEL_TERMINAL_STATUSES = ["paid", "delivered", "cancelled", "rejected"];
+
+/** Shown when a customer tries to cancel after the shop has accepted. */
+export const CUSTOMER_CANCEL_LOCKED_MESSAGE =
+  "The shop has accepted this order, so it can no longer be cancelled here. Tap Help and we'll sort it out.";
+
+/**
+ * Whether the customer themselves may cancel an order.
+ *
+ * Free cancellation ends the moment the shop accepts (`received`): from then
+ * on the shop may have bought ingredients and started work. One exception:
+ * while custom-item prices are still unconfirmed the customer has not agreed
+ * the final price, so cancellation stays open until the shop confirms it.
+ * Superadmins bypass this (support override for genuine problems) but are
+ * still bound by the terminal-status check in the controller.
+ */
+export const customerCanCancelOrder = (order: {
+  status?: string;
+  awaitingPriceConfirmation?: boolean;
+}): boolean => {
+  const status = order.status || "pending";
+  if (CANCEL_TERMINAL_STATUSES.includes(status)) return false;
+  if ((CUSTOMER_CANCELLABLE_STATUSES as readonly string[]).includes(status)) return true;
+  return Boolean(order.awaitingPriceConfirmation);
+};
+
 export const cancellationQuoteFor = (order: {
   status?: string;
   totalAmount?: number;
   deliveryFee?: number;
   tipGhs?: number;
   grandTotal?: number;
+  awaitingPriceConfirmation?: boolean;
 }): {
   refundGhs: number;
   itemsRefundGhs: number;
@@ -48,6 +78,7 @@ export const cancellationQuoteFor = (order: {
   tipRefundGhs: number;
   vendorAccepted: boolean;
   riderCollected: boolean;
+  awaitingPriceConfirmation: boolean;
 } => {
   const status = order.status || "pending";
   const items = Number(order.totalAmount) || 0;
@@ -55,8 +86,12 @@ export const cancellationQuoteFor = (order: {
   const tip = Number(order.tipGhs) || 0;
   const vendorAccepted = !["pending", "placed"].includes(status);
   const riderCollected = ["outForDelivery", "paid", "delivered"].includes(status);
+  // Prices not yet agreed, so the customer cancels under the exception above
+  // with the items refunded in full — the shop confirms prices before it
+  // should spend money preparing them.
+  const awaitingPriceConfirmation = Boolean(order.awaitingPriceConfirmation);
 
-  const itemsRefundGhs = vendorAccepted ? 0 : items;
+  const itemsRefundGhs = vendorAccepted && !awaitingPriceConfirmation ? 0 : items;
   const deliveryRefundGhs = riderCollected ? 0 : delivery;
   const tipRefundGhs = status === "delivered" ? 0 : tip;
   const refundGhs = Math.round((itemsRefundGhs + deliveryRefundGhs + tipRefundGhs) * 100) / 100;
@@ -68,5 +103,6 @@ export const cancellationQuoteFor = (order: {
     tipRefundGhs,
     vendorAccepted,
     riderCollected,
+    awaitingPriceConfirmation,
   };
 };

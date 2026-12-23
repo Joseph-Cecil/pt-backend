@@ -46,11 +46,12 @@ router.post(
   MyRestaurantController.rejectOrder
 )
 
-// Shop confirms the real cost of customer-described items
+// Shop confirms the real cost of customer-described items. The assigned
+// rider may also confirm once, at the counter, while prices are unconfirmed.
 router.patch(
   "/order/:orderId/custom-prices",
   authenticate,
-  authorize("shop_owner", "superadmin"),
+  authorize("shop_owner", "superadmin", "delivery"),
   MyRestaurantController.confirmCustomItemPrices
 )
 

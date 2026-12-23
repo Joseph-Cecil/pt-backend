@@ -71,6 +71,7 @@ export const getDeliveryConfig = async (_req: Request, res: Response) => {
       momoFeePct: fees.momoFeePct,
       momoFeeFloorGhs: fees.momoFeeFloorGhs,
       momoFeeCapGhs: fees.momoFeeCapGhs,
+      gasCylinders: fees.gasCylinders,
       crossAreaFeesGhs,
       areas: LAUNCH_AREAS.map((a) => ({ slug: a.slug, name: a.name })),
     });

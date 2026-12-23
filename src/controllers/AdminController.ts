@@ -324,6 +324,8 @@ export const updateSettings = async (req: Request, res: Response) => {
       crossAreaFeesGhs,
       binPlatformFeePercentage,
       handlerSharePercentage,
+      referralFirstOrderDeliveryDiscountPct,
+      gasCylinderPricesGhs,
     } = req.body as any;
     let settings = await Settings.findOne();
     if (!settings) settings = new Settings({});
@@ -353,6 +355,7 @@ export const updateSettings = async (req: Request, res: Response) => {
     const pctFields: Array<[string, unknown]> = [
       ["binPlatformFeePercentage", binPlatformFeePercentage],
       ["handlerSharePercentage", handlerSharePercentage],
+      ["referralFirstOrderDeliveryDiscountPct", referralFirstOrderDeliveryDiscountPct],
     ];
     for (const [key, val] of pctFields) {
       if (typeof val === "number" && Number.isFinite(val) && val >= 0 && val <= 100) {
@@ -371,6 +374,14 @@ export const updateSettings = async (req: Request, res: Response) => {
         cleaned.set(k, Math.round(n * 100) / 100);
       }
       settings.set("crossAreaFeesGhs", cleaned);
+    }
+    if (Array.isArray(gasCylinderPricesGhs)) {
+      const { normalizeGasCylinders } = await import("../services/serviceFees");
+      const cleanedCylinders = normalizeGasCylinders(gasCylinderPricesGhs);
+      if (cleanedCylinders.length === 0) {
+        return res.status(400).json({ message: "Keep at least one valid cylinder size with a positive price" });
+      }
+      settings.set("gasCylinderPricesGhs", cleanedCylinders);
     }
     if (effectiveFrom) settings.effectiveFrom = new Date(effectiveFrom);
     await settings.save();

@@ -46,7 +46,9 @@ export const getInbox = async (req: Request, res: Response) => {
 export const getAvailableJobs = async (req: Request, res: Response) => {
   try {
     const me = await User.findById(req.userId).select("isOnline role");
-    if (!me || me.role !== "delivery") {
+    // Superadmin may use the rider dashboard too, so they can pick up a job
+    // themselves when no rider is around (routes already authorize both).
+    if (!me || !["delivery", "superadmin"].includes(me.role)) {
       return res.status(403).json({ message: "Riders only" });
     }
     if (!me.get("isOnline")) {
@@ -77,7 +79,7 @@ export const setOnline = async (req: Request, res: Response) => {
   try {
     const online = Boolean(req.body.online);
     const user = await User.findOneAndUpdate(
-      { _id: req.userId, role: "delivery" },
+      { _id: req.userId, role: { $in: ["delivery", "superadmin"] } },
       { $set: { isOnline: online } },
       { new: true }
     ).select("_id name isOnline onboardingStatus zone");
@@ -270,10 +272,23 @@ export const assignOrderToSelf = async (req: Request, res: Response) => {
       return res.json(existing);
     }
 
+    if (
+      (existing as any).awaitingPriceConfirmation &&
+      ["delivered", "paid", "cancelled", "rejected"].includes(existing.status || "")
+    ) {
+      return res.status(409).json({ message: "Order already assigned" });
+    }
+
     const claimed = await Order.findOneAndUpdate(
       {
         _id: orderId,
-        $or: [{ deliveryPersonnel: null }, { deliveryPersonnel: { $exists: false } }],
+        $or: [
+          { deliveryPersonnel: null },
+          { deliveryPersonnel: { $exists: false } },
+          // Still waiting on custom-item prices: any rider may claim the
+          // order to unblock it (the assignment transfers atomically).
+          { awaitingPriceConfirmation: true },
+        ],
       },
       { $set: { deliveryPersonnel: me } },
       { new: true }

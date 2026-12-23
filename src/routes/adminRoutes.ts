@@ -24,6 +24,11 @@ import {
   retryWhatsAppOutbound,
   flushWhatsAppQueue,
 } from "../controllers/WhatsAppAdminController";
+import {
+  listAdminReviews,
+  moderateAdminReview,
+  deleteAdminReview,
+} from "../controllers/ReviewController";
 
 const router = express.Router();
 
@@ -77,5 +82,9 @@ router.post(
   retryWhatsAppOutbound
 );
 router.post("/whatsapp/flush", authenticate, authorize("superadmin"), flushWhatsAppQueue);
+
+router.get("/reviews", authenticate, authorize("superadmin"), listAdminReviews);
+router.patch("/reviews/:reviewId", authenticate, authorize("superadmin"), moderateAdminReview);
+router.delete("/reviews/:reviewId", authenticate, authorize("superadmin"), deleteAdminReview);
 
 export default router;

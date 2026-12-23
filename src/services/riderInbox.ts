@@ -11,6 +11,8 @@ export type InboxLineItem = {
   quantity: number;
   price?: number;
   note?: string;
+  menuItemId?: string;
+  isCustom?: boolean;
 };
 
 export type InboxJob = {
@@ -24,6 +26,8 @@ export type InboxJob = {
   timestamps?: Record<string, string | undefined>;
   /** Wellness never includes item names for the rider. */
   redacted?: boolean;
+  /** Shop order still waiting on custom-item price confirmation. */
+  awaitingPriceConfirmation?: boolean;
   /** Cloudinary URL — playable as many times as needed. */
   voiceNoteUrl?: string | null;
   /** What to buy / pick up */
@@ -101,8 +105,11 @@ export const buildRiderInbox = async (riderId: string): Promise<InboxJob[]> => {
         name: c.name,
         quantity: c.quantity,
         price: c.price,
+        menuItemId: c.menuItemId,
+        isCustom: Boolean(c.isCustom),
         note: c.isCustom ? "Custom — confirm price with shop" : undefined,
       })),
+      awaitingPriceConfirmation: Boolean((o as any).awaitingPriceConfirmation),
       delivery: {
         name: dd?.name,
         phone: dd?.phoneNumber,
@@ -252,16 +259,22 @@ export const buildRiderInbox = async (riderId: string): Promise<InboxJob[]> => {
   return jobs;
 };
 
-/** Unassigned claimable shop jobs (online riders). */
+/** Claimable shop jobs: unassigned, plus any order still awaiting custom-item
+ * price confirmation — any rider may claim those to unblock them. */
 export const listAvailableShopJobs = async (limit = 30) => {
   return Order.find({
-    $or: [{ deliveryPersonnel: null }, { deliveryPersonnel: { $exists: false } }],
+    $or: [
+      { deliveryPersonnel: null },
+      { deliveryPersonnel: { $exists: false } },
+      { awaitingPriceConfirmation: true },
+    ],
     status: { $in: ["readyForPickup", "received", "preparing", "placed", "pending"] },
     "rejection.rejectedAt": { $exists: false },
   })
     .populate("restaurant", "restaurantName areaName location phoneNumber")
+    .populate("deliveryPersonnel", "_id name")
     .select(
-      "status cartItems deliveryDetails totalAmount deliveryFee grandTotal tipGhs restaurant createdAt"
+      "status cartItems deliveryDetails totalAmount deliveryFee grandTotal tipGhs restaurant createdAt awaitingPriceConfirmation deliveryPersonnel"
     )
     .sort({ updatedAt: 1 })
     .limit(limit);

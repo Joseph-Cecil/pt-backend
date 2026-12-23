@@ -137,14 +137,17 @@ export const createGasOrder = async (req: Request, res: Response) => {
       parsed.data;
 
     const item = items[0];
-    if (!(item.size in GAS_FULL_FILL_GUIDE)) {
+    const fees = await resolveServiceFeeConfig();
+    const matchedCylinder = fees.gasCylinders.find(
+      (c) => c.size.toLowerCase() === item.size.trim().toLowerCase()
+    );
+    if (!matchedCylinder) {
       return res.status(400).json({ message: `Unsupported cylinder size: ${item.size}` });
     }
 
     const fillAmountGhs = Math.round(item.fillAmountGhs * 100) / 100;
     const subtotal = fillAmountGhs;
     const cylinderFees = 0;
-    const fees = await resolveServiceFeeConfig();
     const gasDeliveryFee = fees.gasDeliveryFeeGhs;
     const totalAmount = subtotal + gasDeliveryFee;
     const trackingId = generateTrackingId("GAS");
@@ -685,8 +688,18 @@ export const updateServiceOrderStatus = async (req: Request, res: Response) => {
     if (!order) return res.status(404).json({ message: "Order not found" });
 
     if (deliveryPersonnelId) {
-      const personnel = await User.findOne({ _id: deliveryPersonnelId, role: "delivery" });
-      if (!personnel) return res.status(400).json({ message: "Invalid delivery personnel" });
+      if (!mongoose.Types.ObjectId.isValid(deliveryPersonnelId)) {
+        return res.status(400).json({ message: "Invalid delivery personnel" });
+      }
+      const personnel = await User.findById(deliveryPersonnelId);
+      // Riders take jobs normally; a superadmin may also assign a job to
+      // themselves so they can pack + deliver it when no rider is around.
+      const isSelfAssign =
+        personnel?.role === "superadmin" &&
+        String(personnel._id) === String((req as any).userId);
+      if (!personnel || (personnel.role !== "delivery" && !isSelfAssign)) {
+        return res.status(400).json({ message: "Invalid delivery personnel" });
+      }
       order.deliveryPersonnel = personnel._id;
     }
 

@@ -99,8 +99,11 @@ export const materializeDue = async (now = new Date()) => {
       continue;
     }
 
+    const sameNeighbourhood = Boolean(
+      deliverTo && sellerArea && String(deliverTo._id) === String(sellerArea._id)
+    );
     let loyaltyCreditApplied = false;
-    if (deliveryFee > 0) {
+    if (deliveryFee > 0 && sameNeighbourhood) {
       const credited = await User.findOneAndUpdate(
         { _id: sched.user, freeDeliveryCredits: { $gt: 0 } },
         { $inc: { freeDeliveryCredits: -1 } }

@@ -10,6 +10,9 @@ import StaticOrder from "../models/staticOrder";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import { safeCaseInsensitiveRegex } from "../utils/regex";
 import { getMondaySundayRange, isAssignedTo } from "../utils/jobGuards";
+import { isTerminalOrderStatus, TERMINAL_ORDER_STATUSES } from "../utils/orderStatus";
+import { STAFF_CUSTOMER_FIELDS } from "../utils/orderView";
+import { FINISHED_JOB_MESSAGE, isLockedToRider, settledBetween } from "../utils/settled";
 import { upsertRiderPayout, resolveRiderShareRates } from "../services/weeklyPayouts";
 import {
   buildRiderInbox,
@@ -25,7 +28,7 @@ export const getMyAssignedOrders = async (req: Request, res: Response) => {
   try {
     const orders = await Order.find({ deliveryPersonnel: req.userId })
       .populate("restaurant")
-      .populate("user");
+      .populate("user", STAFF_CUSTOMER_FIELDS);
     return res.json(orders);
   } catch (err) {
     console.error(err);
@@ -177,6 +180,8 @@ export const claimServiceOrder = async (req: Request, res: Response) => {
     const claimed = await Model.findOneAndUpdate(
       {
         _id: orderId,
+        // A finished job can't be picked up for its pay.
+        status: { $nin: ["delivered", "cancelled"] },
         $or: [{ deliveryPersonnel: null }, { deliveryPersonnel: { $exists: false } }],
       },
       { $set: { deliveryPersonnel: me } },
@@ -272,16 +277,14 @@ export const assignOrderToSelf = async (req: Request, res: Response) => {
       return res.json(existing);
     }
 
-    if (
-      (existing as any).awaitingPriceConfirmation &&
-      ["delivered", "paid", "cancelled", "rejected"].includes(existing.status || "")
-    ) {
-      return res.status(409).json({ message: "Order already assigned" });
+    if (isTerminalOrderStatus(existing.status)) {
+      return res.status(409).json({ message: "This order is already finished" });
     }
 
     const claimed = await Order.findOneAndUpdate(
       {
         _id: orderId,
+        status: { $nin: [...TERMINAL_ORDER_STATUSES] },
         $or: [
           { deliveryPersonnel: null },
           { deliveryPersonnel: { $exists: false } },
@@ -310,6 +313,7 @@ export const reassignOrder = async (req: Request, res: Response) => {
     const { deliveryPersonnelId } = req.body as { deliveryPersonnelId: string };
     const order = await Order.findById(orderId);
     if (!order) return res.sendStatus(404);
+    if (isLockedToRider(order)) return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
     const personnel = await User.findOne({ _id: deliveryPersonnelId, role: "delivery" });
     if (!personnel) return res.status(400).json({ message: "Invalid delivery personnel" });
     order.deliveryPersonnel = personnel._id as any;
@@ -389,7 +393,7 @@ export const getTodayEarnings = async (req: Request, res: Response) => {
   // Today estimate must mirror weeklyPayouts: every line's fee share + tips +
   // MoMo fee share (previously only shop counted — static/gas/wellness trips
   // showed ₵0). Fallbacks match payout aggregates.
-  const matchToday = { deliveryPersonnel: riderOid, updatedAt: { $gte: start, $lte: end } };
+  const matchToday = { deliveryPersonnel: riderOid, ...settledBetween(start, end) };
   const feeAgg = (totalFees: unknown) => ({
     $group: { _id: null, count: { $sum: 1 }, totalFees },
   });

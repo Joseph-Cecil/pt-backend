@@ -5,7 +5,7 @@ import { listShopPayouts, upsertShopWeekPayout } from "../services/shopPayouts";
 import { getMondaySundayRange } from "../utils/jobGuards";
 
 const loadMine = async (req: Request, res: Response) => {
-  const restaurant = await Restaurant.findOne({ user: req.userId });
+  const restaurant = await Restaurant.findOne({ user: req.userId }).select("+momoPayout");
   if (!restaurant) {
     res.status(404).json({ message: "Open a shop before you view payouts" });
     return null;

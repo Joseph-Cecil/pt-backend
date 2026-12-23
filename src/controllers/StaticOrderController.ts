@@ -10,6 +10,7 @@ import {
   isAssignedTo,
   isStaticOrderStatus,
 } from "../utils/jobGuards";
+import { FINISHED_JOB_MESSAGE, isLockedToRider } from "../utils/settled";
 import { quoteStaticTotals } from "../services/staticQuote";
 import { staticFeeToLock } from "../services/weeklyPayouts";
 import { logger } from "../utils/logger";
@@ -188,24 +189,31 @@ const updateStaticOrder = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "No updates provided" });
     }
 
-    const oldOrder = await StaticOrder.findById(orderId);
-    if (!oldOrder) {
-      return res.status(404).json({ message: "Static Order not found" });
+    if (status && !isStaticOrderStatus(status)) {
+      return res.status(400).json({ message: "Invalid static order status" });
     }
 
-    const oldStatus = oldOrder.status || "unknown";
+    const updatedStaticOrder = await StaticOrder.findById(orderId);
+    if (!updatedStaticOrder) {
+      return res.status(404).json({ message: "Static Order not found" });
+    }
+    if (
+      deliveryPersonnel &&
+      isLockedToRider(updatedStaticOrder) &&
+      !isAssignedTo(updatedStaticOrder.deliveryPersonnel, String(deliveryPersonnel))
+    ) {
+      return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
+    }
 
-    const update: any = {};
-    if (status) update.status = status;
-    if (deliveryPersonnel) update.deliveryPersonnel = deliveryPersonnel;
-    const lockedFee = await staticFeeToLock(oldOrder as any, status);
-    if (lockedFee != null) update["quote.deliveryFeeGhs"] = lockedFee;
+    const oldStatus = updatedStaticOrder.status || "unknown";
+    const lockedFee = await staticFeeToLock(updatedStaticOrder as any, status);
 
-    const updatedStaticOrder = await StaticOrder.findByIdAndUpdate(
-      orderId, 
-      update, 
-      { new: true }
-    ).populate("deliveryPersonnel");
+    // Saved through the document so the settled date is recorded.
+    if (status) updatedStaticOrder.set("status", status);
+    if (deliveryPersonnel) updatedStaticOrder.set("deliveryPersonnel", deliveryPersonnel);
+    if (lockedFee != null) updatedStaticOrder.set("quote.deliveryFeeGhs", lockedFee);
+    await updatedStaticOrder.save({ validateModifiedOnly: true });
+    await updatedStaticOrder.populate("deliveryPersonnel");
 
     // ✅ Send status update notifications if status changed
     if (status && status !== oldStatus) {
@@ -420,6 +428,7 @@ export const reassignStaticOrder = async (req: Request, res: Response) => {
     const { deliveryPersonnelId } = req.body;
     const order = await StaticOrder.findById(orderId);
     if (!order) return res.status(404).json({ message: "Static Order not found" });
+    if (isLockedToRider(order)) return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
     const personnel = await User.findOne({ _id: deliveryPersonnelId, role: "delivery" });
     if (!personnel) return res.status(400).json({ message: "Invalid delivery personnel" });
     order.deliveryPersonnel = personnel._id;

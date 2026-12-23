@@ -1,4 +1,4 @@
-/** Ghana E.164 helpers. Identity is a WhatsApp number, not email. */
+/** Ghana E.164 helpers. Phone number is the sign-in name. */
 
 export const GH_COUNTRY_CODE = "233";
 
@@ -31,7 +31,7 @@ export const toLocalGh = (e164: string): string | null => {
   return `0${normalised.slice(4)}`;
 };
 
-/** Variants to match legacy `phoneNumber` rows during OTP first-verify. */
+/** Variants to match a stored phone number in local or E.164 form. */
 export const phoneLookupVariants = (e164: string): string[] => {
   const normalised = toE164Gh(e164);
   if (!normalised) return [];

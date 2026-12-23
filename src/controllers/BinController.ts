@@ -8,6 +8,7 @@ import { resolveBinFeeGhs, type BinWindow } from "../config/binFees";
 import { PromoError, claimPromoForOrder, computePromoDiscount } from "../services/promos";
 import { generateTrackingId } from "../utils/tracking";
 import { toE164Gh } from "../utils/phone";
+import { sendAdminOrderAlert } from "../utils/adminOrderAlert";
 import {
   notifyAllBinCollectorsNewRequest,
   notifyBinCollector,
@@ -102,6 +103,25 @@ export const createBinRequest = async (req: Request, res: Response) => {
 
     // Leave request open (pending) until a bin collector claims it; notify all collectors.
     await notifyAllBinCollectorsNewRequest(bin);
+
+    const load = data.loadType === "full_skip" ? "Full skip" : `${bin.bagCount} bag(s)`;
+    sendAdminOrderAlert({
+      kind: "bin",
+      reference: bin.trackingId,
+      subtitle: load,
+      customer: { name: bin.customerName, phone: bin.phoneNumber },
+      deliverTo: [bin.areaName, bin.landmark].filter(Boolean).join(" — ") || null,
+      warning: missedUs ? "Missed us last time — treat as urgent." : null,
+      details: [
+        { label: "Load", value: load },
+        { label: "Window", value: String(window) },
+      ],
+      notes: bin.notes,
+      totalGhs: Number(bin.feeGhs),
+      totalLabel: "Booking fee",
+      totalNote: "Gate price is charged on arrival",
+      placedAt: bin.createdAt,
+    }).catch((e) => console.error("Admin bin alert email failed:", e?.message || e));
 
     return res.status(201).json(bin);
   } catch (err: any) {

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { settledAtPlugin } from "./plugins/settledAt";
 
 export const BIN_STATUSES = [
   "pending",
@@ -83,6 +84,8 @@ const binRequestSchema = new mongoose.Schema(
 
 binRequestSchema.index({ status: 1, createdAt: -1 });
 binRequestSchema.index({ areaName: 1, status: 1 });
+
+binRequestSchema.plugin(settledAtPlugin, { statuses: ["collected"] });
 
 const BinRequest =
   mongoose.models.BinRequest || mongoose.model("BinRequest", binRequestSchema);

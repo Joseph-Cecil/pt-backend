@@ -1,12 +1,11 @@
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import User, { isStaffRole } from "../models/user";
+import User from "../models/user";
 import crypto from "crypto";
 import { sendPasswordResetEmail } from "../utils/emailServices";
 import { findAreaByIdOrSlugOrName, makeReferralCode } from "../services/geo";
 import { phoneLookupVariants, toE164Gh, toLocalGh } from "../utils/phone";
-import { consumeOtp, issueOtp, OtpRateLimitError, OTP_TTL_MS } from "../services/otp";
 import { applyReferralCode } from "../services/referral";
 import { env } from "../config/env";
 
@@ -37,26 +36,117 @@ export const COOKIE_OPTIONS = {
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };
 
-export const register = async (_req: Request, res: Response) => {
-  return res.status(410).json({
-    message: "Customers sign in with WhatsApp. There is no password account to create.",
-  });
+export const register = async (req: Request, res: Response) => {
+  try {
+    const { phoneNumber, password, name, email, homeAreaId, referralCode } = req.body as {
+      phoneNumber: string;
+      password: string;
+      name: string;
+      email?: string;
+      homeAreaId?: string;
+      referralCode?: string;
+    };
+    if (!name?.trim()) {
+      return res.status(400).json({ message: "Enter your name" });
+    }
+
+    const e164 = toE164Gh(phoneNumber);
+    if (!e164) {
+      return res.status(400).json({ message: "Enter a valid Ghana phone number" });
+    }
+
+    const variants = phoneLookupVariants(e164);
+    const existing = await User.findOne({
+      $or: [{ whatsappNumber: e164 }, { phoneNumber: { $in: variants } }],
+    }).select("_id");
+    if (existing) {
+      return res.status(409).json({
+        message: "An account with this phone number already exists. Sign in instead.",
+      });
+    }
+
+    if (email) {
+      const emailTaken = await User.findOne({ email: email.toLowerCase().trim() }).select("_id");
+      if (emailTaken) {
+        return res.status(409).json({ message: "An account with this email already exists." });
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const referralCodeOwn = await uniqueReferralCode(name);
+
+    const user = new User({
+      phoneNumber: toLocalGh(e164) || phoneNumber.trim(),
+      whatsappNumber: e164,
+      passwordHash,
+      authMethod: "password",
+      role: "customer",
+      name: name.trim(),
+      email: email?.toLowerCase().trim() || undefined,
+      referralCode: referralCodeOwn,
+    });
+
+    if (homeAreaId) {
+      const area = await findAreaByIdOrSlugOrName(homeAreaId);
+      if (area) {
+        user.set("homeAreaId", area._id);
+        user.set("clusterId", area.cluster);
+        user.areaName = area.name;
+      }
+    }
+
+    await user.save();
+
+    if (referralCode) {
+      await applyReferralCode(user._id, referralCode);
+    }
+
+    const token = generateToken(user._id.toString(), user.get("role"));
+    res.cookie("auth_token", token, COOKIE_OPTIONS);
+    return res.status(201).json({
+      user: {
+        id: user._id,
+        role: user.role,
+        name: user.name,
+        phoneNumber: user.phoneNumber,
+        homeAreaId: user.get("homeAreaId"),
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Registration failed" });
+  }
 };
 
 export const login = async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ message: "Email and password are required" });
+    const { email, phoneNumber, password } = req.body as {
+      email?: string;
+      phoneNumber?: string;
+      password?: string;
+    };
+    if (!password || (!email && !phoneNumber)) {
+      return res.status(400).json({ message: "Phone number (or email) and password are required" });
     }
-    const user = await User.findOne({ email }).select("+passwordHash role authMethod");
+
+    let user = null;
+    if (phoneNumber) {
+      const e164 = toE164Gh(phoneNumber);
+      if (!e164) {
+        return res.status(401).json({ message: "Invalid phone number or password" });
+      }
+      const variants = phoneLookupVariants(e164);
+      user = await User.findOne({
+        $or: [{ whatsappNumber: e164 }, { phoneNumber: { $in: variants } }],
+      }).select("+passwordHash role authMethod phoneNumber homeAreaId name email");
+    } else if (email) {
+      user = await User.findOne({ email: email.toLowerCase().trim() }).select(
+        "+passwordHash role authMethod phoneNumber homeAreaId name email"
+      );
+    }
+
     if (!user) {
       return res.status(401).json({ message: "Invalid credentials" });
-    }
-    if (!isStaffRole(user.role)) {
-      return res.status(401).json({
-        message: "Customers sign in with WhatsApp. Use the number on your account.",
-      });
     }
     const hash = user.get("passwordHash");
     if (!hash) {
@@ -69,7 +159,14 @@ export const login = async (req: Request, res: Response) => {
     const token = generateToken(user._id.toString(), user.get("role"));
     res.cookie("auth_token", token, COOKIE_OPTIONS);
     return res.json({
-      user: { id: user._id, email: user.email, role: user.role, name: user.name },
+      user: {
+        id: user._id,
+        email: user.email,
+        phoneNumber: user.phoneNumber,
+        role: user.role,
+        name: user.name,
+        homeAreaId: user.get("homeAreaId"),
+      },
     });
   } catch (err) {
     console.error(err);
@@ -185,7 +282,7 @@ export const changePassword = async (req: Request, res: Response) => {
     if (!user) return res.sendStatus(404);
     const hash = user.get("passwordHash");
     if (!hash) {
-      return res.status(400).json({ message: "This account signs in with WhatsApp, not a password" });
+      return res.status(400).json({ message: "This account has no password set. Please contact support." });
     }
     const ok = await bcrypt.compare(currentPassword, hash);
     if (!ok) {
@@ -200,120 +297,6 @@ export const changePassword = async (req: Request, res: Response) => {
   }
 };
 
-export const otpSend = async (req: Request, res: Response) => {
-  try {
-    const { whatsappNumber, channel } = req.body as {
-      whatsappNumber: string;
-      channel?: "whatsapp" | "sms";
-    };
-    const e164 = toE164Gh(whatsappNumber);
-    if (!e164) {
-      return res.status(400).json({ message: "Enter a Ghana WhatsApp number" });
-    }
-    const result = await issueOtp({
-      whatsappNumber: e164,
-      channel: channel === "sms" ? "sms" : "whatsapp",
-      ip: req.ip || null,
-    });
-    return res.json({
-      channel: result.channel,
-      expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
-    });
-  } catch (err) {
-    if (err instanceof OtpRateLimitError) {
-      return res.status(429).json({
-        message: err.message,
-        retryAfterSeconds: err.retryAfterSeconds,
-      });
-    }
-    const status = (err as { status?: number }).status || 500;
-    if (status < 500) {
-      return res.status(status).json({
-        message: (err as Error).message || "Could not send the code",
-      });
-    }
-    console.error(err);
-    return res.status(500).json({ message: "Could not send the code" });
-  }
-};
-
-export const otpVerify = async (req: Request, res: Response) => {
-  try {
-    const { whatsappNumber, code, homeAreaId, referralCode } = req.body as {
-      whatsappNumber: string;
-      code: string;
-      homeAreaId?: string;
-      referralCode?: string;
-    };
-    const e164 = toE164Gh(whatsappNumber);
-    if (!e164) {
-      return res.status(400).json({ message: "Enter a Ghana WhatsApp number" });
-    }
-
-    const result = await consumeOtp(e164, code);
-    if (!result.ok) {
-      if (result.reason === "locked") {
-        return res.status(429).json({
-          message: "Too many wrong codes. Request a new one.",
-        });
-      }
-      return res.status(401).json({ message: "That code is wrong or has expired" });
-    }
-
-    const variants = phoneLookupVariants(e164);
-    let user = await User.findOne({
-      role: "customer",
-      $or: [{ whatsappNumber: e164 }, { phoneNumber: { $in: variants } }],
-    });
-
-    if (!user) {
-      const referralCodeOwn = await uniqueReferralCode();
-      user = await User.create({
-        whatsappNumber: e164,
-        phoneNumber: toLocalGh(e164),
-        phoneVerifiedAt: new Date(),
-        authMethod: "whatsapp_otp",
-        role: "customer",
-        referralCode: referralCodeOwn,
-      });
-      if (referralCode) {
-        await applyReferralCode(user._id, referralCode);
-      }
-    } else {
-      user.set("whatsappNumber", e164);
-      user.set("phoneVerifiedAt", new Date());
-      user.set("authMethod", "whatsapp_otp");
-      if (!user.phoneNumber) user.phoneNumber = toLocalGh(e164) || user.phoneNumber;
-    }
-
-    if (homeAreaId) {
-      const area = await findAreaByIdOrSlugOrName(homeAreaId);
-      if (area) {
-        user.set("homeAreaId", area._id);
-        user.set("clusterId", area.cluster);
-        user.areaName = area.name;
-      }
-    }
-
-    await user.save();
-
-    const token = generateToken(user._id.toString(), user.get("role"));
-    res.cookie("auth_token", token, COOKIE_OPTIONS);
-    return res.json({
-      user: {
-        id: user._id,
-        role: user.role,
-        name: user.name,
-        whatsappNumber: user.get("whatsappNumber"),
-        homeAreaId: user.get("homeAreaId"),
-      },
-    });
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ message: "Could not verify the code" });
-  }
-};
-
 export default {
   register,
   login,
@@ -322,7 +305,5 @@ export default {
   forgotPassword,
   resetPassword,
   changePassword,
-  otpSend,
-  otpVerify,
 };
 

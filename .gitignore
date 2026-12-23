@@ -1,5 +1,7 @@
 # Logs
 .env
+.env.original.bak
+.env.*.bak
 logs
 *.log
 npm-debug.log*

@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from "mongoose";
+import { settledAtPlugin } from "./plugins/settledAt";
 
 export type WellnessOrderStatus =
   | "pending"
@@ -101,6 +102,8 @@ const wellnessOrderSchema = new Schema<WellnessOrderDocument>(
   },
   { timestamps: true }
 );
+
+wellnessOrderSchema.plugin(settledAtPlugin, { statuses: ["delivered"] });
 
 const WellnessOrder =
   mongoose.models.WellnessOrder ||

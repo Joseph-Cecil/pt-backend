@@ -18,6 +18,8 @@ export interface EmailNotificationPayload {
   subject: string;
   html: string;
   text?: string;
+  /** Files Resend downloads from `path` and attaches (40 MB per email max). */
+  attachments?: { filename: string; path: string }[];
 }
 
 export interface OrderEmailData {
@@ -73,7 +75,8 @@ export const sendEmail = async (payload: EmailNotificationPayload) => {
       to: Array.isArray(recipientEmail) ? recipientEmail : [recipientEmail],
       subject: payload.subject,
       html: payload.html,
-      text: payload.text
+      text: payload.text,
+      ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
     });
 
     if (error) {
@@ -91,7 +94,6 @@ export const sendEmail = async (payload: EmailNotificationPayload) => {
     throw error;
   }
 };
-
 // ✅ REDESIGNED: Email template for new order - Scannable at a glance
 export const sendNewOrderEmail = async (
   to: string | string[],

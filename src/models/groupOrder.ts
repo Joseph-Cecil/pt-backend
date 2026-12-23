@@ -33,7 +33,8 @@ const groupOrderSchema = new Schema(
     closesAt: { type: Date, required: true },
     splitMode: { type: String, enum: ["host_pays"], default: "host_pays" },
     members: { type: [groupMemberSchema], default: [] },
-    deliveryFee: { type: Number, default: 8 },
+    /** Set from the admin's delivery fees when the group opens and closes. */
+    deliveryFee: { type: Number },
     status: {
       type: String,
       enum: ["open", "closed", "ordered", "cancelled"],

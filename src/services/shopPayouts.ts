@@ -4,6 +4,7 @@ import Restaurant from "../models/restaurant";
 import ShopPayout from "../models/shopPayout";
 import { PAYOUT_CONFIG } from "../config/payoutConfig";
 import { getMondaySundayRange } from "../utils/jobGuards";
+import { settledBetween } from "../utils/settled";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -25,8 +26,8 @@ export const computeShopWeek = async (
   const orders = await Order.find({
     restaurant: restaurantId,
     status: { $in: ["paid", "delivered"] },
-    updatedAt: { $gte: start, $lte: end },
-  }).select("_id totalAmount deliveredAt createdAt");
+    ...settledBetween(start, end),
+  }).select("_id totalAmount deliveredAt settledAt createdAt");
 
   const lines: ShopWeekLine[] = orders.map((o) => {
     const itemsGhs = round2(Number(o.totalAmount) || 0);
@@ -37,7 +38,7 @@ export const computeShopWeek = async (
       itemsGhs,
       commissionGhs,
       netGhs: round2(itemsGhs - commissionGhs),
-      deliveredAt: (o as any).deliveredAt || o.get("updatedAt"),
+      deliveredAt: (o as any).deliveredAt || o.get("settledAt"),
     };
   });
 
@@ -64,7 +65,7 @@ export const upsertShopWeekPayout = async (
   const weekStart = range.start;
   const weekEnd = range.end;
   const computed = await computeShopWeek(restaurantId, weekStart, weekEnd);
-  const restaurant = await Restaurant.findById(restaurantId).select("momoPayout");
+  const restaurant = await Restaurant.findById(restaurantId).select("+momoPayout");
 
   const doc = await ShopPayout.findOneAndUpdate(
     { restaurant: restaurantId, weekStart },

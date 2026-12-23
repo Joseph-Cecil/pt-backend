@@ -1,8 +1,9 @@
 import mongoose from "mongoose";
+import { PAYOUT_CONFIG } from "../config/payoutConfig";
 
 const settingsSchema = new mongoose.Schema({
   deliveryFeePercentage: { type: Number, default: 60 },
-  defaultDeliveryFee: { type: Number, default: 5 },
+  defaultDeliveryFee: { type: Number, default: PAYOUT_CONFIG.PER_ORDER_BASE_FEE },
   mobileMoneyFeeSharePercentage: { type: Number, default: 60 },
   weeklyShopFeeGhs: { type: Number, default: 50 },
   binPlatformFeePercentage: { type: Number, default: 70 },

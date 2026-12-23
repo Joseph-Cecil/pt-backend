@@ -8,19 +8,7 @@
  * In Meta Business Manager, create each template with this name, category,
  * language (English) and body, and supply a sample value per placeholder.
  */
-export type WhatsAppTemplateCategory =
-  | "UTILITY"
-  | "MARKETING"
-  | "AUTHENTICATION";
-
-export const WHATSAPP_OTP_TEMPLATES = [
-  {
-    name: "ago_otp_login",
-    category: "AUTHENTICATION" as WhatsAppTemplateCategory,
-    body: "AgoDeliver code: {{1}}. E expire in 10 minutes. Nobody for AgoDeliver go ask you for this code.",
-    params: ["code"],
-  },
-] as const;
+export type WhatsAppTemplateCategory = "UTILITY" | "MARKETING";
 
 export const WHATSAPP_ORDER_TEMPLATES = [
   // Customer order-status templates — 1 param: the short order code.

@@ -9,6 +9,8 @@ import GasOrder from "../models/gasOrder";
 import WellnessOrder from "../models/wellnessOrder";
 import { resolveRiderShareRates } from "../services/weeklyPayouts";
 import { getMondaySundayRange } from "../utils/jobGuards";
+import { FINISHED_JOB_MESSAGE, isLockedToRider, settledBetween } from "../utils/settled";
+import { agentCanTake, NO_FLOAT_MESSAGE } from "../services/float";
 
 // Get handler's delivery personnel
 export const getMyDeliveryPersonnel = async (req: Request, res: Response) => {
@@ -78,33 +80,33 @@ export const getHandlerAnalytics = async (req: Request, res: Response) => {
     const orders = await Order.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
       status: { $in: ["paid", "delivered"] },
-      updatedAt: { $gte: startDate },
+      ...settledBetween(startDate),
     }).populate("restaurant");
 
     // Get static orders
     const staticOrders = await StaticOrder.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
       status: { $in: ["paid", "delivered"] },
-      updatedAt: { $gte: startDate },
+      ...settledBetween(startDate),
     });
 
-    // Get mobile money requests — completed only, by updatedAt (matches weeklyPayouts & dailyRemittance).
+    // Get mobile money requests — completed only, by settled date (matches weeklyPayouts & dailyRemittance).
     const mobileMoneyRequests = await MobileMoneyRequest.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
       status: "completed",
-      updatedAt: { $gte: startDate },
+      ...settledBetween(startDate),
     });
 
     // Gas + wellness (delivered only, like weeklyPayouts) — were missing here.
     const gasOrders = await GasOrder.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
       status: "delivered",
-      updatedAt: { $gte: startDate },
+      ...settledBetween(startDate),
     });
     const wellnessOrders = await WellnessOrder.find({
       deliveryPersonnel: { $in: deliveryPersonnelIds },
       status: "delivered",
-      updatedAt: { $gte: startDate },
+      ...settledBetween(startDate),
     });
 
     // Single rate source of truth — same rates weeklyPayouts pays riders with.
@@ -503,7 +505,7 @@ export const getOpsBoard = async (req: Request, res: Response) => {
     const delivered = await Order.find({
       deliveryPersonnel: { $in: riderIds },
       status: { $in: ["paid", "delivered"] },
-      updatedAt: { $gte: since },
+      ...settledBetween(since),
     }).select(
       "acceptedAt arrivedAtShopAt pickedUpAt arrivedAtCustomerAt deliveredAt deliveryDetails restaurant"
     );
@@ -568,6 +570,7 @@ export const assignJob = async (req: Request, res: Response) => {
     if (kind === "shop") {
       const order = await Order.findById(orderId);
       if (!order) return res.status(404).json({ message: "Order not found" });
+      if (isLockedToRider(order)) return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
       order.deliveryPersonnel = rider._id as any;
       await order.save();
       return res.json(order);
@@ -575,6 +578,7 @@ export const assignJob = async (req: Request, res: Response) => {
     if (kind === "static") {
       const order = await StaticOrder.findById(orderId);
       if (!order) return res.status(404).json({ message: "Not found" });
+      if (isLockedToRider(order)) return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
       order.deliveryPersonnel = rider._id as any;
       await order.save();
       return res.json(order);
@@ -583,6 +587,7 @@ export const assignJob = async (req: Request, res: Response) => {
       const GasOrder = (await import("../models/gasOrder")).default;
       const order = await GasOrder.findById(orderId);
       if (!order) return res.status(404).json({ message: "Not found" });
+      if (isLockedToRider(order)) return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
       order.deliveryPersonnel = rider._id as any;
       await order.save();
       return res.json(order);
@@ -592,6 +597,7 @@ export const assignJob = async (req: Request, res: Response) => {
       const { redactWellnessForList } = await import("../services/wellnessDiscretion");
       const order = await WellnessOrder.findById(orderId);
       if (!order) return res.status(404).json({ message: "Not found" });
+      if (isLockedToRider(order)) return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
       order.deliveryPersonnel = rider._id as any;
       await order.save();
       return res.json(redactWellnessForList(order.toObject()));
@@ -599,6 +605,10 @@ export const assignJob = async (req: Request, res: Response) => {
     if (kind === "momo") {
       const order = await MobileMoneyRequest.findById(orderId);
       if (!order) return res.status(404).json({ message: "Not found" });
+      if (isLockedToRider(order)) return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
+      if (!(await agentCanTake(rider._id, order))) {
+        return res.status(409).json({ message: NO_FLOAT_MESSAGE, code: "NO_FLOAT" });
+      }
       (order as any).deliveryPersonnel = rider._id;
       await order.save();
       return res.json(order);

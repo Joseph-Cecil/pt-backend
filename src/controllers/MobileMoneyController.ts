@@ -11,7 +11,14 @@ import {
   isCashInType,
   normalizeMomoNetwork,
 } from "../services/momoFee";
-import { applyFloatMovement, canCoverCashOut, getOrCreateFloat } from "../services/float";
+import {
+  agentCanTake,
+  applyFloatMovement,
+  availableFloatGhs,
+  canCoverCashOut,
+  NO_FLOAT_MESSAGE,
+} from "../services/float";
+import { FINISHED_JOB_MESSAGE } from "../utils/settled";
 import AgentFloat from "../models/agentFloat";
 
 async function pickAgentForRequest(amount: number, cashOut: boolean, areaName?: string) {
@@ -24,8 +31,7 @@ async function pickAgentForRequest(amount: number, cashOut: boolean, areaName?: 
   if (!cashOut) return candidates[0]?._id ?? null;
 
   for (const agent of candidates) {
-    const float = await getOrCreateFloat(agent._id);
-    if (canCoverCashOut(float.balanceGhs, amount)) return agent._id;
+    if (canCoverCashOut(await availableFloatGhs(agent._id), amount)) return agent._id;
   }
   return null;
 }
@@ -178,17 +184,20 @@ export const reassign = async (req: Request, res: Response) => {
     const existing = await MobileMoneyRequest.findById(requestId);
     if (!existing) return res.status(404).json({ message: "Request not found" });
 
-    if (isCashOutType(existing.type)) {
-      const float = await getOrCreateFloat(person._id);
-      if (!canCoverCashOut(float.balanceGhs, Number(existing.amount))) {
-        existing.set("failureReason", "no float");
-        await existing.save();
-        return res.status(409).json({
-          message: "Agent float is below this cash-out",
-          code: "NO_FLOAT",
-          failureReason: "no float",
-        });
-      }
+    // Assigning also sets the status back to "assigned", so a finished request
+    // must never get here.
+    if (["completed", "cancelled"].includes(existing.status || "")) {
+      return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
+    }
+
+    if (!(await agentCanTake(person._id, existing))) {
+      existing.set("failureReason", "no float");
+      await existing.save();
+      return res.status(409).json({
+        message: NO_FLOAT_MESSAGE,
+        code: "NO_FLOAT",
+        failureReason: "no float",
+      });
     }
 
     existing.set("deliveryPersonnel", person._id);
@@ -261,11 +270,9 @@ export const updateStatus = async (req: Request, res: Response) => {
       }
     }
 
-    const updated = await MobileMoneyRequest.findByIdAndUpdate(
-      requestId, 
-      { status }, 
-      { new: true }
-    );
+    // Saved through the document so the settled date is recorded.
+    oldRequest.set("status", status);
+    const updated = await oldRequest.save({ validateModifiedOnly: true });
 
     if (status !== oldStatus) {
       sendStatusUpdateNotifications(updated, oldStatus, "momo_request").catch((e) =>

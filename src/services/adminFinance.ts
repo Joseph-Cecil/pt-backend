@@ -8,6 +8,7 @@ import BinRequest from "../models/binRequest";
 import Payout from "../models/payout";
 import mongoose from "mongoose";
 import { getMondaySundayRange } from "../utils/jobGuards";
+import { settledBetween } from "../utils/settled";
 import {
   listPersonnelWithWorkInWeek,
   resolveRiderShareRates,
@@ -140,7 +141,7 @@ const tipsByPersonnelInWeek = async (
       $match: {
         deliveryPersonnel: { $in: oids },
         status: { $in: ["paid", "delivered"] },
-        updatedAt: { $gte: start, $lte: end },
+        ...settledBetween(start, end),
       },
     },
     {
@@ -283,7 +284,7 @@ export const buildAdminFinance = async (
   const ledgerRates = await resolveLedgerRates();
   const ledgers = await buildPlatformLedgers(start, end, listWeekRanges(start, end));
 
-  const updatedInRange = { updatedAt: { $gte: start, $lte: end } };
+  const settledInRange = settledBetween(start, end);
 
   const [
     shopAgg,
@@ -298,7 +299,7 @@ export const buildAdminFinance = async (
     Order.aggregate([
       {
         $match: {
-          ...updatedInRange,
+          ...settledInRange,
           status: { $in: ["paid", "delivered"] },
         },
       },
@@ -315,7 +316,7 @@ export const buildAdminFinance = async (
     StaticOrder.aggregate([
       {
         $match: {
-          ...updatedInRange,
+          ...settledInRange,
           status: { $in: ["paid", "delivered"] },
         },
       },
@@ -329,7 +330,7 @@ export const buildAdminFinance = async (
       },
     ]),
     GasOrder.aggregate([
-      { $match: { ...updatedInRange, status: "delivered" } },
+      { $match: { ...settledInRange, status: "delivered" } },
       {
         $group: {
           _id: null,
@@ -352,7 +353,7 @@ export const buildAdminFinance = async (
       },
     ]),
     WellnessOrder.aggregate([
-      { $match: { ...updatedInRange, status: "delivered" } },
+      { $match: { ...settledInRange, status: "delivered" } },
       {
         $group: {
           _id: null,
@@ -375,7 +376,7 @@ export const buildAdminFinance = async (
       },
     ]),
     MobileMoneyRequest.aggregate([
-      { $match: { ...updatedInRange, status: "completed" } },
+      { $match: { ...settledInRange, status: "completed" } },
       {
         $group: {
           _id: null,
@@ -385,7 +386,7 @@ export const buildAdminFinance = async (
       },
     ]),
     BinRequest.aggregate([
-      { $match: { ...updatedInRange, status: "collected" } },
+      { $match: { ...settledInRange, status: "collected" } },
       {
         $group: {
           _id: null,

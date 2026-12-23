@@ -20,19 +20,26 @@ export const validateBody = (schema: ZodSchema) =>
 // ─── Schemas ─────────────────────────────────────────────────────────────────
 
 export const registerSchema = z.object({
-  email: z.string().email("Invalid email address"),
+  name: z.string().trim().min(2, "Enter your name").max(100),
+  phoneNumber: z.string().min(7, "Enter a valid Ghana phone number").max(20),
   password: z
     .string()
     .min(8, "Password must be at least 8 characters")
     .regex(/\d/, "Password must contain at least one number"),
-  name: z.string().min(1).max(100).optional(),
-  phoneNumber: z.string().max(20).optional(),
+  email: z.string().email("Invalid email address").optional(),
+  homeAreaId: z.string().optional(),
+  referralCode: z.string().max(32).optional(),
 });
 
-export const loginSchema = z.object({
-  email: z.string().email("Invalid email address"),
-  password: z.string().min(1, "Password is required"),
-});
+export const loginSchema = z
+  .object({
+    email: z.string().email("Invalid email address").optional(),
+    phoneNumber: z.string().min(7, "Enter a valid phone number").max(20).optional(),
+    password: z.string().min(1, "Password is required"),
+  })
+  .refine((data) => Boolean(data.email || data.phoneNumber), {
+    message: "Phone number or email is required",
+  });
 
 export const forgotPasswordSchema = z.object({
   email: z.string().email("Invalid email address"),
@@ -46,17 +53,6 @@ export const resetPasswordSchema = z.object({
     .regex(/\d/, "Password must contain at least one number"),
 });
 
-export const otpSendSchema = z.object({
-  whatsappNumber: z.string().min(7).max(20),
-  channel: z.enum(["whatsapp", "sms"]).optional(),
-});
-
-export const otpVerifySchema = z.object({
-  whatsappNumber: z.string().min(7).max(20),
-  code: z.string().regex(/^\d{6}$/, "Enter the six-digit code"),
-  homeAreaId: z.string().min(1).max(64).optional(),
-  referralCode: z.string().min(2).max(32).optional(),
-});
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Current password is required"),

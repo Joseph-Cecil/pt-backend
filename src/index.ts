@@ -36,7 +36,6 @@ import binRoutes from "./routes/binRoutes";
 import reviewRoutes from "./routes/reviewRoutes";
 import promoRoutes from "./routes/promoRoutes";
 import User from "./models/user";
-import OtpChallenge from "./models/otpChallenge";
 import { csrfOriginCheck } from "./middleware/csrfOrigin";
 
 // Node on some Windows networks fails mongodb+srv querySrv against the default resolver.
@@ -100,16 +99,9 @@ app.use(cookieParser());
 // CSRF: cookie sessions must come from an allow-listed Origin/Referer.
 app.use("/api", csrfOriginCheck(allowedOrigins));
 
-// Rate limiting — strict on auth in production; generous in local/dev so
-// redesign testing and HMR retries do not lock everyone out of /login.
+// General request limit. Sign-in attempts have their own stricter limits on
+// the routes themselves (middleware/authRateLimits).
 const isProd = process.env.NODE_ENV === "production";
-const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: isProd ? 20 : 200,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { message: "Too many requests, please try again later." },
-});
 
 const apiLimiter = rateLimit({
     windowMs: 60 * 1000, // 1 minute
@@ -119,7 +111,6 @@ const apiLimiter = rateLimit({
     message: { message: "Too many requests, please try again later." },
 });
 
-app.use("/api/auth", authLimiter);
 app.use("/api", apiLimiter);
 
 app.get("/health", (_req: Request, res: Response) => {
@@ -194,16 +185,6 @@ const start = async () => {
         } catch (err) {
             logger.warn({ err }, "Could not sync User indexes");
         }
-        try {
-            const otpIndexes = await OtpChallenge.collection.indexes();
-            const expiresAt = otpIndexes.find((idx) => idx.name === "expiresAt_1");
-            if (expiresAt && typeof expiresAt.expireAfterSeconds !== "number") {
-                await OtpChallenge.collection.dropIndex("expiresAt_1");
-            }
-            await OtpChallenge.syncIndexes();
-        } catch (err) {
-            logger.warn({ err }, "Could not sync OTP indexes");
-        }
     } catch (err) {
         // Exit non-zero rather than listening and serving timeouts: the platform
         // can then restart or halt the deploy.
@@ -221,6 +202,27 @@ const start = async () => {
     const server = app.listen(env.PORT, () => {
         logger.info({ port: env.PORT }, "Server started");
     });
+
+    // Place due scheduled orders. Runs here because the hosting plan has no
+    // separate worker; each run is claimed first, so also running
+    // `npm run worker` never places an order twice.
+    const { materializeDue } = await import("./services/scheduledOrders");
+    let placingScheduled = false;
+    const placeScheduledOrders = async () => {
+        if (placingScheduled) return;
+        placingScheduled = true;
+        try {
+            const result = await materializeDue();
+            if (result.created > 0) logger.info(result, "Placed scheduled orders");
+        } catch (err) {
+            logger.error({ err }, "Placing scheduled orders failed");
+        } finally {
+            placingScheduled = false;
+        }
+    };
+    const scheduledTimer = setInterval(placeScheduledOrders, env.SCHEDULED_ORDERS_INTERVAL_MS);
+    scheduledTimer.unref();
+    void placeScheduledOrders();
 
     // Soft flush of WhatsApp outbound queue every 2 minutes (no-op when not live).
     const { flushWhatsAppOutbound } = await import("./services/whatsappOutbound");

@@ -5,21 +5,18 @@ import User from "../models/user";
 import WhatsAppConversation from "../models/whatsappConversation";
 import { generateTrackingId } from "../utils/tracking";
 import { toE164Gh, phoneLookupVariants } from "../utils/phone";
+import { findUserByWhatsAppSender } from "./accountLookup";
 import { enqueueWhatsAppText } from "./whatsappOutbound";
 import { applyRestaurantOrderStatus } from "./whatsappOrderActions";
 import { logger } from "../utils/logger";
+import { sendAdminOrderAlert } from "../utils/adminOrderAlert";
 
 const digitsToE164 = (fromDigits: string): string | null => {
   const raw = fromDigits.startsWith("+") ? fromDigits : `+${fromDigits}`;
   return toE164Gh(raw) || toE164Gh(`0${fromDigits.replace(/^233/, "")}`);
 };
 
-const findUserByPhone = async (e164: string) => {
-  const variants = phoneLookupVariants(e164);
-  return User.findOne({
-    $or: [{ whatsappNumber: { $in: variants } }, { phoneNumber: { $in: variants } }],
-  });
-};
+const findUserByPhone = findUserByWhatsAppSender;
 
 const orderCodeSuffix = (code: string) => {
   const cleaned = code.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
@@ -339,6 +336,16 @@ const handleFreeText = async (e164: string, text: string, threadId: string | nul
     trackingId: generateTrackingId("REQ"),
     user: user?._id || null,
   });
+
+  sendAdminOrderAlert({
+    kind: "static",
+    reference: String(order.get("trackingId")),
+    subtitle: "via WhatsApp",
+    customer: { name: order.get("name"), phone: order.get("phoneNumber") },
+    deliverTo: order.get("deliveryLocation"),
+    request: text.slice(0, 2000),
+    placedAt: order.get("createdAt"),
+  }).catch((e) => logger.error({ err: e }, "Admin alert email failed"));
 
   conv.state = "awaiting_quote";
   conv.pendingStaticOrderId = order._id;

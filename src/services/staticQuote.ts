@@ -1,4 +1,4 @@
-export const STATIC_SHOPPING_FEE_ESTIMATE_GHS = 10;
+import { FEE_MAX_GHS, FEE_MIN_GHS } from "../utils/deliveryFees";
 
 export const roundMoney = (n: number) => Math.round(Number(n) * 100) / 100;
 
@@ -16,8 +16,11 @@ export const quoteStaticTotals = (input: {
   if (goodsEstimateGhs < 0 || shoppingFeeGhs < 0 || deliveryFeeGhs < 0) {
     throw Object.assign(new Error("Quote amounts cannot be negative"), { status: 400 });
   }
-  if (deliveryFeeGhs < 8 || deliveryFeeGhs > 30) {
-    throw Object.assign(new Error("Delivery fee must be between ₵8 and ₵30"), { status: 400 });
+  if (deliveryFeeGhs < FEE_MIN_GHS || deliveryFeeGhs > FEE_MAX_GHS) {
+    throw Object.assign(
+      new Error(`Delivery fee must be between ₵${FEE_MIN_GHS} and ₵${FEE_MAX_GHS}`),
+      { status: 400 }
+    );
   }
   return {
     goodsEstimateGhs,

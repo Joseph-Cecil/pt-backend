@@ -7,7 +7,14 @@ import Payout from "../models/payout";
 import MobileMoneyRequest from "../models/mobileMoneyRequest";
 import mongoose from "mongoose";
 import { logAdminAction } from "../utils/audit";
-import { canAdminTransition, isValidStatus } from "../utils/orderStatus";
+import {
+  blockedUntilPriced,
+  canAdminTransition,
+  isValidStatus,
+  PRICES_UNCONFIRMED_MESSAGE,
+} from "../utils/orderStatus";
+import { PAYOUT_CONFIG } from "../config/payoutConfig";
+import { settingsError } from "../services/settingsLimits";
 import { grantLoyaltyOnDelivered, stampJobTime } from "../services/orderLifecycle";
 import { sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import { getMondaySundayRange } from "../utils/jobGuards";
@@ -159,10 +166,8 @@ const adminUpdateOrderStatus = async (req: Request, res: Response) => {
         message: `Cannot move order from "${previousStatus}" to "${status}"`,
       });
     }
-    if (status === "readyForPickup" && order.get("awaitingPriceConfirmation")) {
-      return res.status(400).json({
-        message: "The shop must confirm the price of the custom items before this order is ready.",
-      });
+    if (blockedUntilPriced(order.get("awaitingPriceConfirmation"), status)) {
+      return res.status(400).json({ message: PRICES_UNCONFIRMED_MESSAGE });
     }
 
     order.statusHistory = order.statusHistory || [];
@@ -185,10 +190,10 @@ const adminUpdateOrderStatus = async (req: Request, res: Response) => {
     if (status === "paid" && typeof order.grandTotal === "number" && order.paidAmount == null) {
       order.paidAmount = order.grandTotal;
     }
+    await order.save();
     if (status === "delivered") {
       await grantLoyaltyOnDelivered(order.user);
     }
-    await order.save();
 
     sendStatusUpdateNotifications(order, previousStatus, "restaurant_order").catch((e) =>
       console.error("Failed to send status update notifications", e)
@@ -328,6 +333,8 @@ export const updateSettings = async (req: Request, res: Response) => {
       referralFirstOrderDeliveryDiscountPct,
       gasCylinderPricesGhs,
     } = req.body as any;
+    const invalid = settingsError(req.body ?? {});
+    if (invalid) return res.status(400).json({ message: invalid });
     let settings = await Settings.findOne();
     if (!settings) settings = new Settings({});
     const before = settings.toObject();
@@ -477,7 +484,7 @@ export const togglePayoutPaid = async (req: Request, res: Response) => {
 export const getAnalytics = async (_req: Request, res: Response) => {
   try {
     const settings = await Settings.findOne();
-    const defaultDeliveryFee = settings?.defaultDeliveryFee ?? 5;
+    const defaultDeliveryFee = settings?.defaultDeliveryFee ?? PAYOUT_CONFIG.PER_ORDER_BASE_FEE;
     const defaultServiceFeePercent = (settings?.defaultServiceFeePercent ?? 0) / 100;
 
     const now = new Date();

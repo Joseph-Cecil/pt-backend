@@ -2,6 +2,7 @@ import { notifyUser, sendPushToUsers } from './push';
 import User from '../models/user';
 import Restaurant from '../models/restaurant';
 import { sendNewOrderEmail, sendOrderConfirmationEmail } from './emailServices';
+import { sendAdminOrderAlert } from './adminOrderAlert';
 
 const sendNotificationAndEmail = async (
     user: any,
@@ -176,7 +177,48 @@ const sendNotificationAndEmail = async (
       }
     }
   
-    // 3. Notify all superadmins
+    // 3. Email the admin inbox (ADMIN_NOTIFY_EMAIL) so every order is seen at once.
+    try {
+      const d = (order.deliveryDetails || {}) as any;
+      const address = [d.houseNumber, d.streetName, d.areaName].filter(Boolean).join(", ");
+      const grandTotal =
+        Number(order.grandTotal) > 0
+          ? Number(order.grandTotal)
+          : Number(order.totalAmount ?? 0) +
+            Number(order.deliveryFee ?? 0) +
+            Number(order.serviceFee ?? 0) +
+            Number(order.tipGhs ?? 0);
+      const fees = [
+        Number(order.deliveryFee) > 0 ? `delivery GH₵${Number(order.deliveryFee).toFixed(2)}` : null,
+        Number(order.serviceFee) > 0 ? `service GH₵${Number(order.serviceFee).toFixed(2)}` : null,
+        Number(order.tipGhs) > 0 ? `rider tip GH₵${Number(order.tipGhs).toFixed(2)}` : null,
+      ].filter(Boolean);
+      notifications.push(
+        sendAdminOrderAlert({
+          kind: "shop",
+          reference: `#${orderNumber}`,
+          subtitle: restaurant.restaurantName,
+          customer: { name: d.name, phone: d.phoneNumber },
+          deliverTo: address || null,
+          warning: order.awaitingPriceConfirmation
+            ? "Custom items are still waiting for the shop to confirm their prices."
+            : null,
+          items: (order.cartItems || []).map((i: any) => ({
+            quantity: Number(i.quantity ?? 1),
+            name: i.name || "Item",
+            amountGhs: Number(i.price ?? 0) * Number(i.quantity ?? 1),
+          })),
+          totalGhs: grandTotal,
+          totalLabel: "Customer pays",
+          totalNote: fees.length ? `Includes ${fees.join(", ")}` : undefined,
+          placedAt: order.createdAt,
+        }).then(() => undefined).catch((e) => console.error("   ⚠️ Admin alert email failed:", e?.message))
+      );
+    } catch (e) {
+      console.error("   ❌ Admin alert failed:", e);
+    }
+
+  // 4. Notify all superadmins
     try {
       const superadmins = await User.find({ role: "superadmin" });
       
@@ -309,6 +351,25 @@ const sendNotificationAndEmail = async (
       console.error("   ❌ Failed to notify superadmins:", e);
     }
   
+    // Email the admin inbox the moment a buy-for-me request lands.
+    notifications.push(
+      sendAdminOrderAlert({
+        kind: "static",
+        reference: staticOrder.trackingId || `#${orderNumber}`,
+        customer: { name: staticOrder.name, phone: staticOrder.phoneNumber },
+        deliverTo: staticOrder.deliveryLocation || null,
+        // The placeholder text stands in for a list only when media was sent.
+        request: /^\((Voice note|Photo) —/.test(String(staticOrder.staticOrder || ""))
+          ? null
+          : staticOrder.staticOrder,
+        notes: staticOrder.additionalInfo,
+        details: staticOrder.promoCode ? [{ label: "Promo code", value: String(staticOrder.promoCode) }] : [],
+        photos: staticOrder.photoUrls || [],
+        voiceNoteUrl: staticOrder.voiceNoteUrl,
+        placedAt: staticOrder.createdAt,
+      }).then(() => undefined).catch((e) => console.error("   ⚠️ Admin alert email failed:", e?.message))
+    );
+
     try {
       const { notifyNewServiceJobWhatsApp } = await import(
         "../services/whatsappStaffNotify"
@@ -406,6 +467,23 @@ const sendNotificationAndEmail = async (
       console.error("   ❌ Failed to notify superadmins:", e);
     }
   
+    // Email the admin inbox the moment a MoMo request lands.
+    notifications.push(
+      sendAdminOrderAlert({
+        kind: "momo",
+        reference: momoRequest.trackingId || `#${requestNumber}`,
+        subtitle: `${String(momoRequest.type || "").toUpperCase()} · ${momoRequest.network || "—"}`,
+        customer: { name: momoRequest.customerName, phone: momoRequest.phoneNumber },
+        deliverTo:
+          [momoRequest.houseNumber, momoRequest.streetName, momoRequest.areaName].filter(Boolean).join(", ") || null,
+        notes: momoRequest.notes,
+        totalGhs: Number(momoRequest.amount ?? 0),
+        totalLabel: "Amount",
+        totalNote: `Our fee: GH₵${Number(momoRequest.fee ?? 0).toFixed(2)}`,
+        placedAt: momoRequest.createdAt,
+      }).then(() => undefined).catch((e) => console.error("   ⚠️ Admin alert email failed:", e?.message))
+    );
+
     try {
       const { notifyNewServiceJobWhatsApp } = await import(
         "../services/whatsappStaffNotify"

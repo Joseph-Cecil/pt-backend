@@ -1,8 +1,11 @@
 import Order from "../models/order";
 import {
+  blockedUntilPriced,
   canDeliveryTransition,
   canShopTransition,
+  isAwaitingShop,
   isValidStatus,
+  PRICES_UNCONFIRMED_MESSAGE,
 } from "../utils/orderStatus";
 import { sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import { grantLoyaltyOnDelivered, stampJobTime } from "./orderLifecycle";
@@ -30,7 +33,7 @@ export const applyRestaurantOrderStatus = async (opts: {
   const currentStatus = order.status || "pending";
 
   if (actor === "shop_owner") {
-    if (!canShopTransition(currentStatus, newStatus)) {
+    if (!canShopTransition(currentStatus, newStatus, isAwaitingShop(order))) {
       return {
         ok: false,
         error: `Shop cannot move order from "${currentStatus}" to "${newStatus}"`,
@@ -45,23 +48,13 @@ export const applyRestaurantOrderStatus = async (opts: {
     }
   }
 
-  if (
-    newStatus === "readyForPickup" &&
-    order.get("awaitingPriceConfirmation")
-  ) {
-    return {
-      ok: false,
-      error: "Confirm custom item prices in the app before marking ready.",
-    };
+  if (blockedUntilPriced(order.get("awaitingPriceConfirmation"), newStatus)) {
+    return { ok: false, error: `${PRICES_UNCONFIRMED_MESSAGE} You can do that in the app.` };
   }
 
   const oldStatus = currentStatus;
   order.status = newStatus as any;
   stampJobTime(order, newStatus);
-
-  if (oldStatus !== "delivered" && newStatus === "delivered") {
-    await grantLoyaltyOnDelivered(order.user);
-  }
 
   if (newStatus === "paid" && typeof order.grandTotal === "number") {
     order.paidAmount = order.grandTotal;
@@ -96,6 +89,10 @@ export const applyRestaurantOrderStatus = async (opts: {
   }
 
   await order.save();
+
+  if (oldStatus !== "delivered" && newStatus === "delivered") {
+    await grantLoyaltyOnDelivered(order.user);
+  }
 
   try {
     await sendStatusUpdateNotifications(order, oldStatus, "restaurant_order");

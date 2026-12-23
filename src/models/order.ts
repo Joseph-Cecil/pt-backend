@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { settledAtPlugin } from "./plugins/settledAt";
 
 const orderSchema = new mongoose.Schema({
     restaurant: {type:mongoose.Schema.Types.ObjectId, ref: "Restaurant"},
@@ -55,6 +56,8 @@ const orderSchema = new mongoose.Schema({
         // ("2 loaves of bread"). Priced by the customer as a guess, so the shop
         // must confirm the real figure before the order can be handed over.
         isCustom: {type: Boolean, default: false},
+        // Set once the shop (or admin/rider) gives this item's real price.
+        priceConfirmed: {type: Boolean, default: false},
         }
     ],
     // Items subtotal only — does NOT include delivery or service fees
@@ -121,6 +124,8 @@ orderSchema.pre("save", function(next) {
   (this as any).updatedAt = new Date();
   next();
 });
+
+orderSchema.plugin(settledAtPlugin, { statuses: ["paid", "delivered"] });
 
 // Compound indexes for the most common query patterns
 orderSchema.index({ user: 1, createdAt: -1 });

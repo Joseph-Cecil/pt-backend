@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { AD_PLACEMENTS } from "../config/adRates";
+import { FESTIVE_THEME_IDS } from "../config/festiveThemes";
 
 const adCampaignSchema = new mongoose.Schema(
   {
@@ -16,7 +17,15 @@ const adCampaignSchema = new mongoose.Schema(
       index: true,
     },
     area: { type: String, default: null, index: true },
-    imageUrl: { type: String, required: true, trim: true },
+    /** Built-in artwork. When set, imageUrl is only a stored fallback. */
+    festiveTheme: { type: String, enum: [...FESTIVE_THEME_IDS, null], default: null },
+    imageUrl: {
+      type: String,
+      required: function (this: { festiveTheme?: string | null }) {
+        return !this.festiveTheme;
+      },
+      trim: true,
+    },
     headline: { type: String, required: true, trim: true, maxlength: 120 },
     startsAt: { type: Date, required: true, index: true },
     endsAt: { type: Date, required: true, index: true },

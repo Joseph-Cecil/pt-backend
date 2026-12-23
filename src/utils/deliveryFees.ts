@@ -13,14 +13,6 @@ import { resolveRiderShareRates } from "../services/weeklyPayouts";
 export { FEE_MAX_GHS } from "../config/launchGeo";
 export const FEE_MIN_GHS = 1;
 
-/** Sync fallback only — prefer resolveBaseDeliveryFeeGhs(). */
-export const BASE_DELIVERY_FEE_GHS = 8;
-
-/** @deprecated */
-export const DELIVERY_FEE_PALAS_TOWN = BASE_DELIVERY_FEE_GHS;
-/** @deprecated */
-export const DELIVERY_FEE_DEFAULT = BASE_DELIVERY_FEE_GHS;
-
 export const crossAreaFeeKey = (fromSlug: string, toSlug: string) =>
   `${fromSlug}:${toSlug}`;
 
@@ -74,11 +66,6 @@ export const resolveBaseDeliveryFeeGhs = async (): Promise<number> => {
   return rates.perOrderBaseFee;
 };
 
-/** Legacy helper: same-area stub. Prefer quoteDeliveryFeeGhs. */
-export const calculateDeliveryFee = (_areaName?: string): number => {
-  return BASE_DELIVERY_FEE_GHS;
-};
-
 export class NotServiceableError extends Error {
   constructor(message = "That drop-off is not serviceable from this shop") {
     super(message);
@@ -89,13 +76,12 @@ export class NotServiceableError extends Error {
 export const quoteFeeBySlug = (
   sellerSlug: string,
   deliverToSlug: string,
-  sameAreaFeeGhs?: number,
+  sameAreaFeeGhs: number,
   crossAreaFees?: Record<string, number>
 ): number | null => {
   if (sellerSlug === deliverToSlug) {
-    const base = sameAreaFeeGhs ?? BASE_DELIVERY_FEE_GHS;
-    if (base < FEE_MIN_GHS || base > FEE_MAX_GHS) return null;
-    return base;
+    if (sameAreaFeeGhs < FEE_MIN_GHS || sameAreaFeeGhs > FEE_MAX_GHS) return null;
+    return sameAreaFeeGhs;
   }
   const key = crossAreaFeeKey(sellerSlug, deliverToSlug);
   const fromSettings = crossAreaFees?.[key];

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nextFromCadence } from "./scheduledOrders";
+import { nextFromCadence } from "../utils/cadence";
 import {
   REFERRALS_PER_FREE_DELIVERY,
   DEFAULT_REFERRAL_FIRST_ORDER_DISCOUNT_PCT,

@@ -6,6 +6,7 @@ import {
   getAdminBannerConfig,
   getBannerConfig,
   getDeliveryConfig,
+  getFestiveThemes,
   toggleBanner,
   updateAdvert, // Add this if you implemented the update function
 } from "../controllers/bannerController";
@@ -32,6 +33,7 @@ const upload = multer({
 
 // Public route - get active banners
 router.get("/config/banner", getBannerConfig);
+router.get("/config/festive-themes", getFestiveThemes);
 router.get("/config/delivery", getDeliveryConfig);
 
 // Admin routes

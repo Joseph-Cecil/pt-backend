@@ -1,5 +1,6 @@
 import User from "../models/user";
 import { grantReferralOnFirstDelivered } from "./referral";
+import { isAwaitingShop } from "../utils/orderStatus";
 
 export const LOYALTY_EVERY_N = 5;
 
@@ -35,9 +36,6 @@ export const grantLoyaltyOnDelivered = async (userId: unknown): Promise<void> =>
   await grantReferralOnFirstDelivered(user._id);
 };
 
-/** Statuses in which the shop has not yet accepted — the customer can still cancel freely. */
-export const CUSTOMER_CANCELLABLE_STATUSES = ["pending", "placed"] as const;
-
 const CANCEL_TERMINAL_STATUSES = ["paid", "delivered", "cancelled", "rejected"];
 
 /** Shown when a customer tries to cancel after the shop has accepted. */
@@ -57,10 +55,12 @@ export const CUSTOMER_CANCEL_LOCKED_MESSAGE =
 export const customerCanCancelOrder = (order: {
   status?: string;
   awaitingPriceConfirmation?: boolean;
+  acceptedAt?: unknown;
+  statusHistory?: ArrayLike<{ status?: string | null }> | null;
 }): boolean => {
   const status = order.status || "pending";
   if (CANCEL_TERMINAL_STATUSES.includes(status)) return false;
-  if ((CUSTOMER_CANCELLABLE_STATUSES as readonly string[]).includes(status)) return true;
+  if (isAwaitingShop(order)) return true;
   return Boolean(order.awaitingPriceConfirmation);
 };
 
@@ -71,6 +71,8 @@ export const cancellationQuoteFor = (order: {
   tipGhs?: number;
   grandTotal?: number;
   awaitingPriceConfirmation?: boolean;
+  acceptedAt?: unknown;
+  statusHistory?: ArrayLike<{ status?: string | null }> | null;
 }): {
   refundGhs: number;
   itemsRefundGhs: number;
@@ -84,7 +86,7 @@ export const cancellationQuoteFor = (order: {
   const items = Number(order.totalAmount) || 0;
   const delivery = Number(order.deliveryFee) || 0;
   const tip = Number(order.tipGhs) || 0;
-  const vendorAccepted = !["pending", "placed"].includes(status);
+  const vendorAccepted = !isAwaitingShop(order);
   const riderCollected = ["outForDelivery", "paid", "delivered"].includes(status);
   // Prices not yet agreed, so the customer cancels under the exception above
   // with the items refunded in full — the shop confirms prices before it

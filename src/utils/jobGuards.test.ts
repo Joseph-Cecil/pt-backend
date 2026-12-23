@@ -11,6 +11,7 @@ import {
   isStaticOrderStatus,
 } from "./jobGuards";
 import { registerSchema } from "../middleware/validation";
+import { phoneLookupVariants, toE164Gh, toLocalGh } from "./phone";
 
 test("week range is Monday 00:00 through Sunday 23:59:59", () => {
   const wednesday = new Date("2026-09-16T15:00:00");
@@ -47,11 +48,28 @@ test("static order status allow-list and transitions", () => {
 
 test("register schema never keeps a client-supplied role", () => {
   const parsed = registerSchema.parse({
-    email: "a@b.com",
+    name: "Ama Serwaa",
+    phoneNumber: "0245128890",
     password: "password1",
     role: "superadmin",
   });
   assert.equal("role" in parsed, false);
+});
+
+test("Ghana numbers normalise to E.164", () => {
+  assert.equal(toE164Gh("0245128890"), "+233245128890");
+  assert.equal(toE164Gh("24 512 8890"), "+233245128890");
+  assert.equal(toE164Gh("+233245128890"), "+233245128890");
+  assert.equal(toE164Gh("233245128890"), "+233245128890");
+  assert.equal(toE164Gh("not-a-number"), null);
+  assert.equal(toLocalGh("+233245128890"), "0245128890");
+});
+
+test("lookup variants cover local and E.164 forms", () => {
+  const variants = phoneLookupVariants("0245128890");
+  assert.ok(variants.includes("+233245128890"));
+  assert.ok(variants.includes("0245128890"));
+  assert.ok(variants.includes("245128890"));
 });
 
 test("dummy cookie sentinel is not treated as a JWT", () => {
@@ -67,6 +85,12 @@ test("assignment comparison uses string ids", () => {
   assert.equal(isAssignedTo(null, "abc"), false);
 });
 
-test("zod registerSchema rejects invalid email", () => {
-  assert.throws(() => registerSchema.parse({ email: "nope", password: "password1" }), z.ZodError);
+test("zod registerSchema requires a name, a phone number and a strong password", () => {
+  const base = { name: "Ama Serwaa", phoneNumber: "0245128890", password: "password1" };
+  assert.throws(() => registerSchema.parse({ ...base, name: "" }), z.ZodError);
+  assert.throws(() => registerSchema.parse({ phoneNumber: base.phoneNumber, password: base.password }), z.ZodError);
+  assert.throws(() => registerSchema.parse({ ...base, phoneNumber: "12" }), z.ZodError);
+  assert.throws(() => registerSchema.parse({ ...base, password: "short1" }), z.ZodError);
+  assert.throws(() => registerSchema.parse({ ...base, password: "nodigits" }), z.ZodError);
+  assert.throws(() => registerSchema.parse({ ...base, email: "nope" }), z.ZodError);
 });

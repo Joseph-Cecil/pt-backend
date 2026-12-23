@@ -14,10 +14,12 @@ test("static quote totals goods + shopping + delivery", () => {
   assert.equal(q.totalGhs, 63.5);
 });
 
-test("static quote rejects delivery fee outside ₵8–₵30", () => {
-  assert.throws(() =>
-    quoteStaticTotals({ goodsEstimateGhs: 10, shoppingFeeGhs: 10, deliveryFeeGhs: 7 })
-  );
+test("static quote takes any delivery fee the admin can set, ₵1–₵30", () => {
+  const quote = (deliveryFeeGhs: number) =>
+    quoteStaticTotals({ goodsEstimateGhs: 10, shoppingFeeGhs: 10, deliveryFeeGhs });
+  assert.equal(quote(5).totalGhs, 25);
+  assert.throws(() => quote(0.5));
+  assert.throws(() => quote(31));
 });
 
 test("momo fee is 3% floored at ₵1 and capped at ₵20", () => {

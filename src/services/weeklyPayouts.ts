@@ -7,6 +7,8 @@ import WellnessOrder from "../models/wellnessOrder";
 import Payout from "../models/payout";
 import Settings from "../models/settings";
 import { PAYOUT_CONFIG } from "../config/payoutConfig";
+import { settledBetween } from "../utils/settled";
+import { resolveServiceFeeConfig } from "./serviceFees";
 
 type Line = { count: number; earnings: number };
 
@@ -39,9 +41,9 @@ export const resolveRiderShareRates = async () => {
 const PAYABLE_STATIC_STATUSES = ["paid", "delivered"];
 
 /**
- * Unquoted static orders have no delivery fee of their own, so payouts fall
- * back to the live default fee. Returns the fee to store on the order when it
- * becomes payable, so later Settings changes don't rewrite past earnings.
+ * Unquoted static orders have no delivery fee of their own. Returns the admin's
+ * current buy-for-me fee to store on the order when it becomes payable, so
+ * later Settings changes don't rewrite past earnings.
  */
 export const staticFeeToLock = async (
   order: { quote?: { deliveryFeeGhs?: number | null } | null },
@@ -49,8 +51,7 @@ export const staticFeeToLock = async (
 ): Promise<number | null> => {
   if (!nextStatus || !PAYABLE_STATIC_STATUSES.includes(nextStatus)) return null;
   if (typeof order.quote?.deliveryFeeGhs === "number") return null;
-  const { perOrderBaseFee } = await resolveRiderShareRates();
-  return perOrderBaseFee;
+  return (await resolveServiceFeeConfig()).staticDeliveryFeeGhs;
 };
 
 /** Rider share of delivery fees. Tips are 100% rider and added separately. */
@@ -105,7 +106,7 @@ const amountDueOf = (b: RiderPayoutBreakdown) =>
 
 const matchAssigned = (personnelId: mongoose.Types.ObjectId, start: Date, end: Date) => ({
   deliveryPersonnel: personnelId,
-  updatedAt: { $gte: start, $lte: end },
+  ...settledBetween(start, end),
 });
 
 export const computeRiderWeekBreakdown = async (
@@ -250,7 +251,7 @@ export const upsertRiderPayout = async (
 };
 
 export const listPersonnelWithWorkInWeek = async (start: Date, end: Date): Promise<string[]> => {
-  const window = { updatedAt: { $gte: start, $lte: end } };
+  const window = settledBetween(start, end);
   const [a, b, c, d, e] = await Promise.all([
     Order.distinct("deliveryPersonnel", { ...window, status: { $in: ["paid", "delivered"] } }),
     MobileMoneyRequest.distinct("deliveryPersonnel", { ...window, status: "completed" }),

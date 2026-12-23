@@ -5,7 +5,7 @@ import GasOrder from "../models/gasOrder";
 import WellnessOrder from "../models/wellnessOrder";
 import Product from "../models/product";
 import { generateTrackingId } from "../utils/tracking";
-import { sendEmail } from "../utils/emailServices";
+import { AdminOrderAlert, sendAdminOrderAlert } from "../utils/adminOrderAlert";
 import { v2 as cloudinary } from "cloudinary";
 import User from "../models/user";
 import { notifyUser } from "../utils/push";
@@ -13,12 +13,10 @@ import UserSettings from "../models/UserSettings";
 import { logAdminAction } from "../utils/audit";
 import { redactWellnessForList } from "../services/wellnessDiscretion";
 import { resolveServiceFeeConfig } from "../services/serviceFees";
+import { maxGasFillGhs } from "../services/settingsLimits";
+import { isAssignedTo } from "../utils/jobGuards";
+import { FINISHED_JOB_MESSAGE, isLockedToRider } from "../utils/settled";
 import { PromoError, claimPromoForOrder, computePromoDiscount } from "../services/promos";
-
-const ADMIN_EMAIL =
-  process.env.ADMIN_ALERT_EMAIL ||
-  process.env.FROM_EMAIL ||
-  "support@agodeliver.com";
 
 const GAS_MIN_FILL_GHS = Number(process.env.GAS_MIN_FILL_GHS ?? 20);
 
@@ -94,20 +92,13 @@ const buildValidationError = (error: z.ZodError) => {
   return error.errors.map((err) => err.message).join(", ");
 };
 
-const sendServiceAlert = async ({
-  subject,
-  summary,
-}: {
-  subject: string;
-  summary: string;
-}) => {
+const sendServiceAlert = async (
+  alert: Omit<AdminOrderAlert, "customer"> & { phone: string; userId?: unknown }
+) => {
   try {
-    await sendEmail({
-      to: ADMIN_EMAIL,
-      subject,
-      html: `<p>${summary}</p>`,
-      text: summary,
-    });
+    const { phone, userId, ...rest } = alert;
+    const user = userId ? await User.findById(userId).select("name").lean() : null;
+    await sendAdminOrderAlert({ ...rest, customer: { name: (user as any)?.name, phone } });
   } catch (error) {
     console.error("Failed to send service alert email", error);
   }
@@ -147,6 +138,12 @@ export const createGasOrder = async (req: Request, res: Response) => {
     }
 
     const fillAmountGhs = Math.round(item.fillAmountGhs * 100) / 100;
+    const maxFillGhs = maxGasFillGhs(matchedCylinder.fullPriceGhs);
+    if (fillAmountGhs > maxFillGhs) {
+      return res.status(400).json({
+        message: `The most you can fill a ${matchedCylinder.size} cylinder for is ₵${maxFillGhs}`,
+      });
+    }
     const subtotal = fillAmountGhs;
     const cylinderFees = 0;
     const promo = await claimPromoForOrder(req.body.promoCode, "gas");
@@ -184,10 +181,23 @@ export const createGasOrder = async (req: Request, res: Response) => {
     });
 
     sendServiceAlert({
-      subject: `🔥 New Gas Order ${trackingId}`,
-      summary: `Gas fill (${trackingId}) — empty ${item.size}, fill ₵${fillAmountGhs.toFixed(
-        2
-      )} for ${phoneNumber}. Total: ₵${totalAmount.toFixed(2)}.`,
+      kind: "gas",
+      reference: trackingId,
+      subtitle: `${item.size} cylinder`,
+      phone: phoneNumber,
+      userId: (req as any).userId,
+      deliverTo: deliveryAddress,
+      details: [
+        { label: "Collect", value: `Empty ${item.size} cylinder` },
+        ...(item.brandPreference ? [{ label: "Brand", value: item.brandPreference }] : []),
+        { label: "Fill for", value: `GH₵${fillAmountGhs.toFixed(2)}` },
+        { label: "Delivery fee", value: `GH₵${gasDeliveryFee.toFixed(2)}` },
+        { label: "Payment", value: String(paymentMethod ?? "cash") },
+      ],
+      notes,
+      totalGhs: totalAmount,
+      totalLabel: "Customer pays",
+      totalNote: promoDiscountGhs > 0 ? `Promo saved GH₵${promoDiscountGhs.toFixed(2)}` : undefined,
     });
 
     return res.status(201).json({
@@ -330,10 +340,22 @@ export const createWellnessOrder = async (req: Request, res: Response) => {
     });
 
     sendServiceAlert({
-      subject: `🩺 New Wellness Order ${trackingId}`,
-      summary: `A new wellness order (${trackingId}) from ${phoneNumber} is waiting. Total: ₵${totalAmount.toFixed(
-        2
-      )}.`,
+      kind: "wellness",
+      reference: trackingId,
+      phone: phoneNumber,
+      userId,
+      deliverTo: deliveryAddress,
+      warning: isDiscretePackaging ? "Discreet packaging requested." : null,
+      request: customRequest || null,
+      items: orderItems.map((i) => ({
+        quantity: i.quantity,
+        name: i.productBrand ? `${i.productName} (${i.productBrand})` : i.productName,
+        amountGhs: i.lineTotal ?? 0,
+      })),
+      notes,
+      totalGhs: totalAmount,
+      totalLabel: "Customer pays",
+      totalNote: `Includes delivery GH₵${wellnessDeliveryFee.toFixed(2)}`,
     });
 
     return res.status(201).json({
@@ -716,6 +738,9 @@ export const updateServiceOrderStatus = async (req: Request, res: Response) => {
         String(personnel._id) === String((req as any).userId);
       if (!personnel || (personnel.role !== "delivery" && !isSelfAssign)) {
         return res.status(400).json({ message: "Invalid delivery personnel" });
+      }
+      if (isLockedToRider(order) && !isAssignedTo(order.deliveryPersonnel, String(personnel._id))) {
+        return res.status(409).json({ message: FINISHED_JOB_MESSAGE });
       }
       order.deliveryPersonnel = personnel._id;
     }

@@ -8,6 +8,9 @@ const envSchema = z
     CLOUDINARY_API_KEY: z.string().min(1, "CLOUDINARY_API_KEY is required"),
     CLOUDINARY_API_SECRET: z.string().min(1, "CLOUDINARY_API_SECRET is required"),
     RESEND_API_KEY: z.string().min(1, "RESEND_API_KEY is required"),
+    /** Every new order is emailed here immediately. ADMIN_ALERT_EMAIL is the older name. */
+    ADMIN_NOTIFY_EMAIL: z.union([z.string().email(), z.literal("")]).optional(),
+    ADMIN_ALERT_EMAIL: z.union([z.string().email(), z.literal("")]).optional(),
     FRONTEND_URL: z.string().url("FRONTEND_URL must be a valid URL").optional(),
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     FIREBASE_PROJECT_ID: z.string().min(1, "FIREBASE_PROJECT_ID is required"),
@@ -19,7 +22,7 @@ const envSchema = z
     FROM_EMAIL: z.string().min(1).default("onboarding@resend.dev"),
     TEST_EMAIL: z.string().email().optional(),
     PORT: z.coerce.number().default(4000),
-    WHATSAPP_OTP_ENABLED: z.enum(["true", "false"]).optional(),
+    SCHEDULED_ORDERS_INTERVAL_MS: z.coerce.number().int().min(1000).default(60_000),
     WHATSAPP_TEMPLATES_LIVE: z.enum(["true", "false"]).optional(),
     WHATSAPP_ACCESS_TOKEN: z.string().optional(),
     WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
@@ -27,9 +30,6 @@ const envSchema = z
     WHATSAPP_APP_SECRET: z.string().optional(),
     /** Production cookie SameSite. Prefer lax when SPA+API share a parent domain. */
     COOKIE_SAMESITE: z.enum(["strict", "lax", "none"]).optional(),
-    HUBTEL_SMS_CLIENT_ID: z.string().optional(),
-    HUBTEL_SMS_CLIENT_SECRET: z.string().optional(),
-    HUBTEL_SMS_FROM: z.string().optional(),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === "production" && !data.FRONTEND_URL) {

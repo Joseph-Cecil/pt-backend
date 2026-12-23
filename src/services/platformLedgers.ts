@@ -13,6 +13,7 @@ import BinPlatformFee from "../models/binPlatformFee";
 import HandlerPayout from "../models/handlerPayout";
 import { PAYOUT_CONFIG } from "../config/payoutConfig";
 import { getMondaySundayRange } from "../utils/jobGuards";
+import { settledBetween } from "../utils/settled";
 import { resolveRiderShareRates } from "./weeklyPayouts";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -113,8 +114,10 @@ export const upsertBinFeesForWeek = async (start: Date, end: Date) => {
     {
       $match: {
         status: "collected",
-        updatedAt: { $gte: start, $lte: end },
-        $or: [{ collectorUser: { $ne: null } }, { collectorPartner: { $ne: null } }],
+        $and: [
+          settledBetween(start, end),
+          { $or: [{ collectorUser: { $ne: null } }, { collectorPartner: { $ne: null } }] },
+        ],
       },
     },
     {
@@ -185,7 +188,7 @@ export const computeTeamPlatformShare = async (
   const rates = await resolveRiderShareRates();
   const base = {
     deliveryPersonnel: { $in: riderIds },
-    updatedAt: { $gte: start, $lte: end },
+    ...settledBetween(start, end),
   };
   const sumOf = async (model: mongoose.Model<any>, match: object, fee: object, extra?: object) => {
     const [row] = await model.aggregate([

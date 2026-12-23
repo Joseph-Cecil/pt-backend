@@ -4,6 +4,7 @@ import ShopPayout from "../models/shopPayout";
 import Settings from "../models/settings";
 import { PAYOUT_CONFIG } from "../config/payoutConfig";
 import { getMondaySundayRange } from "../utils/jobGuards";
+import { settledBetween } from "../utils/settled";
 import { upsertShopWeekPayout } from "./shopPayouts";
 import { resolveRiderShareRates } from "./weeklyPayouts";
 import Restaurant from "../models/restaurant";
@@ -31,11 +32,11 @@ export const buildAdminOverview = async () => {
     }),
     Order.countDocuments({
       status: "delivered",
-      updatedAt: { $gte: weekStart, $lte: weekEnd },
+      ...settledBetween(weekStart, weekEnd),
     }),
     Order.find({
       status: { $in: ["paid", "delivered"] },
-      updatedAt: { $gte: weekStart, $lte: weekEnd },
+      ...settledBetween(weekStart, weekEnd),
     }).select("totalAmount deliveryFee grandTotal paidAmount status deliveryDetails createdAt updatedAt"),
     AdCampaign.aggregate([
       {
@@ -134,7 +135,7 @@ export const listAdminShopPayouts = async (weekFrom?: Date) => {
     await upsertShopWeekPayout(s._id as any, start, end);
   }
   const payouts = await ShopPayout.find({ weekStart: start })
-    .populate("restaurant", "restaurantName areaName momoPayout")
+    .populate("restaurant", "restaurantName areaName +momoPayout")
     .sort({ amountDue: -1 });
   return { weekStart: start, weekEnd: end, payouts };
 };

@@ -1,11 +1,15 @@
 import { Request, Response } from "express";
 import crypto from "crypto";
+import mongoose from "mongoose";
 import "../middleware/auth";
 import GroupOrder from "../models/groupOrder";
 import Restaurant from "../models/restaurant";
 import Order from "../models/order";
 import User from "../models/user";
-import { BASE_DELIVERY_FEE_GHS } from "../utils/deliveryFees";
+import { resolveBaseDeliveryFeeGhs } from "../utils/deliveryFees";
+import { availableFromMenu, cartSubtotal, priceNewCart } from "../services/menuPricing";
+import { finishPlacingOrder, resolveDelivery } from "../services/orderPlacement";
+import { shopUnavailableReason } from "../services/shopAvailability";
 
 const makeCode = () => `LUNCH-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 
@@ -18,14 +22,19 @@ export const create = async (req: Request, res: Response) => {
     if (!restaurantId || !closesAt) {
       return res.status(400).json({ message: "restaurantId and closesAt are required" });
     }
-    const restaurant = await Restaurant.findById(restaurantId);
+    const closes = new Date(closesAt);
+    if (!Number.isFinite(closes.getTime()) || closes <= new Date()) {
+      return res.status(400).json({ message: "Pick a closing time in the future" });
+    }
+    const restaurant = mongoose.Types.ObjectId.isValid(String(restaurantId))
+      ? await Restaurant.findById(restaurantId)
+      : null;
     if (!restaurant) return res.status(404).json({ message: "Shop not found" });
+    const unavailable = shopUnavailableReason(restaurant);
+    if (unavailable) return res.status(400).json({ message: unavailable });
 
-    const items = Array.isArray(cartItems) ? cartItems : [];
-    const subtotal = items.reduce(
-      (s: number, i: any) => s + Number(i.price) * Number(i.quantity),
-      0
-    );
+    const priced = priceNewCart(restaurant.menuItems, Array.isArray(cartItems) ? cartItems : []);
+    if ("error" in priced) return res.status(400).json({ message: priced.error });
 
     let code = makeCode();
     for (let i = 0; i < 5; i++) {
@@ -38,15 +47,16 @@ export const create = async (req: Request, res: Response) => {
       code,
       host: req.userId,
       restaurant: restaurant._id,
-      closesAt: new Date(closesAt),
+      closesAt: closes,
       splitMode: "host_pays",
-      deliveryFee: BASE_DELIVERY_FEE_GHS,
+      // Replaced by the real quote for the drop-off area when the group closes.
+      deliveryFee: await resolveBaseDeliveryFeeGhs(),
       members: [
         {
           user: req.userId,
           name: hostName || "Host",
-          cartItems: items,
-          subtotal,
+          cartItems: priced.items,
+          subtotal: priced.subtotal,
           paymentStatus: "covered_by_host",
         },
       ],
@@ -58,7 +68,6 @@ export const create = async (req: Request, res: Response) => {
     return res.status(500).json({ message: e.message || "Failed to create group" });
   }
 };
-
 export const getByCode = async (req: Request, res: Response) => {
   try {
     const doc = await GroupOrder.findOne({ code: String(req.params.code).toUpperCase() })
@@ -73,29 +82,39 @@ export const getByCode = async (req: Request, res: Response) => {
 
 export const join = async (req: Request, res: Response) => {
   try {
-    const doc = await GroupOrder.findOne({ code: String(req.params.code).toUpperCase() });
+    const code = String(req.params.code).toUpperCase();
+    const doc = await GroupOrder.findOne({ code });
     if (!doc) return res.status(404).json({ message: "Group not found" });
     if (doc.status !== "open" || new Date(doc.closesAt) < new Date()) {
       return res.status(400).json({ message: "This group is closed" });
     }
     const { name, cartItems } = req.body;
-    const items = Array.isArray(cartItems) ? cartItems : [];
-    if (!name || items.length === 0) {
+    if (typeof name !== "string" || !name.trim() || !Array.isArray(cartItems) || cartItems.length === 0) {
       return res.status(400).json({ message: "name and cartItems are required" });
     }
-    const subtotal = items.reduce(
-      (s: number, i: any) => s + Number(i.price) * Number(i.quantity),
-      0
+    const restaurant = await Restaurant.findById(doc.restaurant);
+    if (!restaurant) return res.status(404).json({ message: "Shop not found" });
+    const priced = priceNewCart(restaurant.menuItems, cartItems);
+    if ("error" in priced) return res.status(400).json({ message: priced.error });
+
+    // Only while still open, so nobody is added after the host has ordered.
+    const joined = await GroupOrder.findOneAndUpdate(
+      { _id: doc._id, status: "open" },
+      {
+        $push: {
+          members: {
+            user: req.userId,
+            name: name.trim().slice(0, 80),
+            cartItems: priced.items,
+            subtotal: priced.subtotal,
+            paymentStatus: "covered_by_host",
+          },
+        },
+      },
+      { new: true }
     );
-    doc.members.push({
-      user: req.userId,
-      name,
-      cartItems: items,
-      subtotal,
-      paymentStatus: "covered_by_host",
-    } as any);
-    await doc.save();
-    return res.json(doc);
+    if (!joined) return res.status(400).json({ message: "This group is closed" });
+    return res.json(joined);
   } catch (e) {
     console.error(e);
     return res.status(500).json({ message: "Failed to join" });
@@ -104,59 +123,112 @@ export const join = async (req: Request, res: Response) => {
 
 export const closeAndOrder = async (req: Request, res: Response) => {
   try {
-    const doc = await GroupOrder.findById(req.params.id);
-    if (!doc) return res.status(404).json({ message: "Not found" });
-    if (String(doc.host) !== String(req.userId)) {
+    const group = await GroupOrder.findById(req.params.id);
+    if (!group) return res.status(404).json({ message: "Not found" });
+    if (String(group.host) !== String(req.userId)) {
       return res.status(403).json({ message: "Only the host can close this group" });
     }
-    if (doc.status !== "open") {
+    if (group.status !== "open") {
       return res.status(400).json({ message: "Group is not open" });
     }
 
-    const allItems: any[] = [];
-    let subtotal = 0;
-    for (const m of doc.members) {
-      for (const item of m.cartItems || []) {
-        allItems.push(item);
-        subtotal += Number(item.price) * Number(item.quantity);
+    const restaurant = await Restaurant.findById(group.restaurant);
+    if (!restaurant) return res.status(404).json({ message: "Shop not found" });
+    const unavailable = shopUnavailableReason(restaurant);
+    if (unavailable) return res.status(400).json({ message: unavailable });
+
+    const host = await User.findById(group.host);
+    const phoneNumber = host?.phoneNumber || host?.get("whatsappNumber");
+    if (!host || !host.areaName || !phoneNumber) {
+      return res.status(400).json({
+        message: "Add your delivery area and phone number to your profile, then place the order.",
+      });
+    }
+    const delivery = await resolveDelivery(restaurant, host.areaName);
+    if ("error" in delivery) return res.status(400).json({ message: delivery.error });
+    const { sellerArea, deliverTo, deliveryFee } = delivery;
+
+    // Claim the group first: a double tap can't order twice, and nobody can
+    // join after the items are read.
+    const doc = await GroupOrder.findOneAndUpdate(
+      { _id: group._id, status: "open" },
+      { $set: { status: "ordered" } },
+      { new: true }
+    );
+    if (!doc) return res.status(400).json({ message: "Group is not open" });
+    const reopen = () =>
+      GroupOrder.updateOne({ _id: doc._id, placedOrder: null }, { $set: { status: "open" } });
+
+    let order;
+    const leftOut: string[] = [];
+    try {
+      // Today's menu decides names, prices and availability.
+      for (const member of doc.members as any[]) {
+        const current = availableFromMenu(restaurant.menuItems, member.cartItems || []);
+        leftOut.push(...current.leftOut);
+        member.set("cartItems", current.items);
+        member.set("subtotal", cartSubtotal(current.items));
       }
-    }
-    if (allItems.length === 0) {
-      return res.status(400).json({ message: "Nobody has added items yet" });
+      const items = (doc.members as any[]).flatMap((m) =>
+        m.cartItems.map((i: any) => ({
+          menuItemId: i.menuItemId,
+          name: i.name,
+          quantity: i.quantity,
+          price: i.price,
+          isCustom: false,
+        }))
+      );
+      if (items.length === 0) {
+        await reopen();
+        return res.status(400).json({
+          message: leftOut.length
+            ? "Everything in this group is sold out or off the menu"
+            : "Nobody has added items yet",
+        });
+      }
+
+      const subtotal = cartSubtotal(items);
+      order = await Order.create({
+        user: doc.host,
+        restaurant: restaurant._id,
+        cartItems: items,
+        deliveryDetails: {
+          email: host.email || "",
+          name: host.name || "Host",
+          phoneNumber,
+          areaName: deliverTo.name,
+          streetName: host.streetName || "",
+          houseNumber: host.houseNumber || "",
+        },
+        deliveryAreaId: deliverTo._id,
+        sellerAreaId: sellerArea._id,
+        totalAmount: subtotal,
+        deliveryFee,
+        grandTotal: subtotal + deliveryFee,
+        status: "pending",
+        channel: "app",
+        priority: true,
+      });
+    } catch (err) {
+      await reopen();
+      throw err;
     }
 
-    const delivery = Number(doc.deliveryFee) || BASE_DELIVERY_FEE_GHS;
-    const hostUser = await User.findById(doc.host);
-    const order = await Order.create({
-      user: doc.host,
-      restaurant: doc.restaurant,
-      cartItems: allItems,
-      deliveryDetails: {
-        email: hostUser?.email || "",
-        name: hostUser?.name || "Host",
-        phoneNumber: hostUser?.phoneNumber || "",
-        areaName: hostUser?.areaName || "",
-        streetName: hostUser?.streetName || "",
-        houseNumber: hostUser?.houseNumber || "",
-      },
-      totalAmount: subtotal,
-      deliveryFee: delivery,
-      grandTotal: subtotal + delivery,
-      status: "placed",
-      channel: "app",
-      priority: true,
-    });
-
-    doc.status = "ordered";
+    doc.set("deliveryFee", deliveryFee);
     doc.set("placedOrder", order._id);
     await doc.save();
-    return res.json({ group: doc, order });
+    await finishPlacingOrder(order, restaurant, { sellerArea, deliverTo });
+
+    await doc.populate([
+      { path: "restaurant", select: "restaurantName imageUrl areaName" },
+      { path: "host", select: "name" },
+    ]);
+    return res.json({ group: doc, order, leftOut });
   } catch (e: any) {
     console.error(e);
     return res.status(500).json({ message: e.message || "Failed to place group order" });
   }
 };
-
 export const listMine = async (req: Request, res: Response) => {
   try {
     const list = await GroupOrder.find({

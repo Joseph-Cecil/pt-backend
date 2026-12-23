@@ -56,8 +56,34 @@ const DELIVERY_TRANSITIONS: Record<string, string[]> = {
 export const isValidStatus = (status: string): status is OrderStatus =>
   (VALID_ORDER_STATUSES as readonly string[]).includes(status);
 
-export const canShopTransition = (from: string, to: string): boolean =>
-  (SHOP_TRANSITIONS[from] ?? []).includes(to);
+type AcceptanceFacts = {
+  status?: string | null;
+  acceptedAt?: unknown;
+  statusHistory?: ArrayLike<{ status?: string | null }> | null;
+};
+
+/**
+ * True while the shop has not accepted. A rider may mark an order "seen" before
+ * that, which must not take accept, reject or cancel away from anyone.
+ */
+export const isAwaitingShop = (order: AcceptanceFacts): boolean => {
+  const status = order.status || "pending";
+  if (status === "pending" || status === "placed") return true;
+  if (status !== "seen" || order.acceptedAt) return false;
+  return !Array.from(order.statusHistory ?? []).some((h) => h.status === "received");
+};
+
+export const canShopTransition = (from: string, to: string, awaitingShop = false): boolean =>
+  (SHOP_TRANSITIONS[from === "seen" && awaitingShop ? "pending" : from] ?? []).includes(to);
+
+const NEEDS_FINAL_PRICE = ["readyForPickup", "outForDelivery", "paid"];
+
+export const PRICES_UNCONFIRMED_MESSAGE =
+  "Confirm the price of the custom items on this order first.";
+
+/** Nobody should hand over or collect money against the customer's own guess. */
+export const blockedUntilPriced = (awaitingPriceConfirmation: unknown, to: string): boolean =>
+  Boolean(awaitingPriceConfirmation) && NEEDS_FINAL_PRICE.includes(to);
 
 export const canDeliveryTransition = (from: string, to: string): boolean =>
   (DELIVERY_TRANSITIONS[from] ?? []).includes(to);

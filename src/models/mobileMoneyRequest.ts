@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { settledAtPlugin } from "./plugins/settledAt";
 
 const mobileMoneyRequestSchema = new mongoose.Schema({
   user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -24,6 +25,8 @@ const mobileMoneyRequestSchema = new mongoose.Schema({
 mobileMoneyRequestSchema.index({ deliveryPersonnel: 1, status: 1 });
 mobileMoneyRequestSchema.index({ createdAt: -1 });
 mobileMoneyRequestSchema.index({ deliveryPersonnel: 1, updatedAt: -1 });
+
+mobileMoneyRequestSchema.plugin(settledAtPlugin, { statuses: ["completed"] });
 
 const MobileMoneyRequest = mongoose.model("MobileMoneyRequest", mobileMoneyRequestSchema);
 export default MobileMoneyRequest;

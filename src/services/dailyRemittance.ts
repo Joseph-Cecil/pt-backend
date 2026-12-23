@@ -9,6 +9,7 @@ import DailyRemittance from "../models/dailyRemittance";
 import Payout from "../models/payout";
 import { resolveRiderShareRates } from "./weeklyPayouts";
 import { getMondaySundayRange } from "../utils/jobGuards";
+import { settledBetween } from "../utils/settled";
 
 /** Accra calendar day key (UTC+0, no DST). */
 export const accraDateKey = (d = new Date()): string => {
@@ -75,27 +76,27 @@ export const computeRiderDayExpected = async (
       Order.find({
         deliveryPersonnel: riderOid,
         status: { $in: ["paid", "delivered"] },
-        updatedAt: { $gte: start, $lte: end },
+        ...settledBetween(start, end),
       }).select("paidAmount grandTotal totalAmount deliveryFee promoDiscountGhs tipGhs"),
       StaticOrder.find({
         deliveryPersonnel: riderOid,
         status: { $in: ["paid", "delivered"] },
-        updatedAt: { $gte: start, $lte: end },
+        ...settledBetween(start, end),
       }).select("quote actualGoodsGhs"),
       GasOrder.find({
         deliveryPersonnel: riderOid,
         status: "delivered",
-        updatedAt: { $gte: start, $lte: end },
+        ...settledBetween(start, end),
       }).select("deliveryFee promoDiscountGhs totalAmount"),
       WellnessOrder.find({
         deliveryPersonnel: riderOid,
         status: "delivered",
-        updatedAt: { $gte: start, $lte: end },
+        ...settledBetween(start, end),
       }).select("deliveryFee promoDiscountGhs totalAmount"),
       MobileMoneyRequest.find({
         deliveryPersonnel: riderOid,
         status: "completed",
-        updatedAt: { $gte: start, $lte: end },
+        ...settledBetween(start, end),
       }).select("fee"),
     ]);
 

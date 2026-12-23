@@ -4,7 +4,17 @@ import Restaurant from "../models/restaurant";
 import mongoose from "mongoose";
 import Order from "../models/order";
 import User from "../models/user";
-import { canShopTransition, isValidStatus } from "../utils/orderStatus";
+import {
+  blockedUntilPriced,
+  canShopTransition,
+  isAwaitingShop,
+  isValidStatus,
+  PRICES_UNCONFIRMED_MESSAGE,
+} from "../utils/orderStatus";
+import { sanitizeMenuItems } from "../utils/menuItems";
+import { orderForStaff, STAFF_CUSTOMER_FIELDS } from "../utils/orderView";
+import { applyConfirmedPrices, orderGrandTotal } from "../services/customPrices";
+import { isSoldOut } from "../services/shopAvailability";
 import { sendStatusUpdateNotifications } from "../utils/orderNotifications";
 import { notifyUser } from "../utils/push";
 import { findAreaByIdOrSlugOrName } from "../services/geo";
@@ -24,24 +34,21 @@ const parseMaybeJson = (value: unknown) => {
   }
   return value;
 };
-const sanitizeMenuItems = (raw: unknown) => {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((item: any) => ({
-    name: item?.name,
-    price: item?.price,
-    imageUrl: typeof item?.imageUrl === "string" ? item.imageUrl : "",
-    description: typeof item?.description === "string" ? item.description : "",
-    soldOut: item?.soldOut === true || item?.soldOut === "true",
-    soldOutUntil: item?.soldOutUntil || null,
-    category: typeof item?.category === "string" ? item.category : "",
-  }));
-};
 
 const getMyRestaurant = async (req: Request, res: Response) => {
   try {
-    const restaurant = await Restaurant.findOne({ user: req.userId });
+    const restaurant = await Restaurant.findOne({ user: req.userId }).select("+momoPayout");
     if (!restaurant) {
       return res.status(404).json({ message: "Shop not found" });
+    }
+
+    // Show items whose "sold out until" has passed as available again, so
+    // saving the form doesn't sell them out for good.
+    for (const item of restaurant.menuItems) {
+      if (item.soldOut && !isSoldOut(item)) {
+        item.soldOut = false;
+        (item as any).soldOutUntil = null;
+      }
     }
 
     res.json(restaurant);
@@ -122,7 +129,7 @@ const updateMyRestaurant = async (req: Request, res: Response) => {
   try {
     const restaurant = await Restaurant.findOne({
       user: req.userId,
-    });
+    }).select("+momoPayout");
 
     if (!restaurant) {
       return res.status(404).json({ message: "Shop Not Found" });
@@ -134,7 +141,7 @@ const updateMyRestaurant = async (req: Request, res: Response) => {
     restaurant.location = req.body.location;
     restaurant.estimateDeliveryTime = req.body.estimateDeliveryTime;
     restaurant.cuisines = req.body.cuisines;
-    restaurant.set("menuItems", sanitizeMenuItems(req.body.menuItems));
+    restaurant.set("menuItems", sanitizeMenuItems(req.body.menuItems, restaurant.menuItems));
     restaurant.lastUpdated = new Date();
     if (req.body.category !== undefined) restaurant.set("category", req.body.category);
     if (req.body.prepTimeMinutes !== undefined) restaurant.set("prepTimeMinutes", req.body.prepTimeMinutes);
@@ -182,7 +189,7 @@ const getMyRestaurantOrders = async (req: Request, res: Response) => {
     // The client already splits these into an action queue and analytics.
     const orders = await Order.find({ restaurant: restaurant._id })
       .populate("restaurant")
-      .populate("user")
+      .populate("user", STAFF_CUSTOMER_FIELDS)
       .sort({ createdAt: -1 });
 
     res.json(orders);
@@ -215,7 +222,7 @@ const updateOrderStatus = async (req: Request, res: Response) => {
 
       const currentStatus = order.status || "pending";
 
-      if (!canShopTransition(currentStatus, status)) {
+      if (!canShopTransition(currentStatus, status, isAwaitingShop(order))) {
           return res.status(400).json({
               message: `Cannot move order from "${currentStatus}" to "${status}"`,
           });
@@ -223,10 +230,8 @@ const updateOrderStatus = async (req: Request, res: Response) => {
 
       // An order carrying unpriced custom items must not be handed to a rider —
       // they would collect against the customer's guess.
-      if (status === "readyForPickup" && order.get("awaitingPriceConfirmation")) {
-          return res.status(400).json({
-              message: "Confirm the price of the custom items on this order before marking it ready.",
-          });
+      if (blockedUntilPriced(order.get("awaitingPriceConfirmation"), status)) {
+          return res.status(400).json({ message: PRICES_UNCONFIRMED_MESSAGE });
       }
 
       // Add to status history
@@ -265,7 +270,7 @@ const updateOrderStatus = async (req: Request, res: Response) => {
           console.error("Failed to send status update notifications", e);
       }
       
-      return res.json(order);
+      return res.json(orderForStaff(order));
   } catch (error) {
       console.error(error);
       return res.status(500).json({ message: "Failed to update order status" });
@@ -273,7 +278,7 @@ const updateOrderStatus = async (req: Request, res: Response) => {
 };
 
 /**
- * Vendor rejects an incoming order (pending/placed only).
+ * Vendor rejects an order it has not accepted yet.
  * Optional soldOutMenuItemIds marks those items sold out for the rest of the day.
  */
 const rejectOrder = async (req: Request, res: Response) => {
@@ -297,7 +302,7 @@ const rejectOrder = async (req: Request, res: Response) => {
     }
 
     const current = order.status || "pending";
-    if (!["pending", "placed"].includes(current)) {
+    if (!isAwaitingShop(order)) {
       return res.status(400).json({
         message: `Cannot reject after the shop has accepted (status: ${current})`,
       });
@@ -353,7 +358,7 @@ const rejectOrder = async (req: Request, res: Response) => {
       console.error("reject notify failed", e);
     }
 
-    return res.json(order);
+    return res.json(orderForStaff(order));
   } catch (error) {
     console.error(error);
     return res.status(500).json({ message: "Failed to reject order" });
@@ -412,41 +417,28 @@ const confirmCustomItemPrices = async (req: Request, res: Response) => {
       }
     }
 
-    const customItems = (order.cartItems || []).filter((i: any) => i.isCustom);
-    if (customItems.length === 0) {
-      return res.status(400).json({ message: "This order has no custom items" });
-    }
-
-    const priceMap = new Map(prices.map((p) => [p.menuItemId, Number(p.price)]));
-
-    for (const item of customItems as any[]) {
-      if (!priceMap.has(item.menuItemId)) continue;
-      const price = priceMap.get(item.menuItemId)!;
-      if (!Number.isFinite(price) || price < 0 || price > 10000) {
-        return res.status(400).json({
-          message: `Invalid confirmed price for "${item.name}"`,
-        });
-      }
-      item.price = price;
-    }
-
-    // Recalculate from the confirmed lines. Fees are untouched — only the goods
-    // changed — but grandTotal has to move with them or the rider collects the
-    // old estimate.
-    const subtotal = (order.cartItems || []).reduce(
-      (sum: number, i: any) => sum + Number(i.price || 0) * Number(i.quantity || 0),
-      0
+    const priced = applyConfirmedPrices(
+      order.cartItems as any,
+      prices,
+      Boolean(order.get("awaitingPriceConfirmation"))
     );
-    const previousTotal = order.get("grandTotal") || 0;
+    if ("error" in priced) return res.status(400).json({ message: priced.error });
 
-    order.set("totalAmount", subtotal);
+    // Fees and tip are untouched — only the goods changed — but the total has
+    // to move with them or the rider collects the old estimate.
+    const previousTotal = order.get("grandTotal") || 0;
+    order.set("totalAmount", priced.subtotal);
     order.set(
       "grandTotal",
-      subtotal + Number(order.get("deliveryFee") || 0) + Number(order.get("serviceFee") || 0)
+      orderGrandTotal({
+        items: priced.subtotal,
+        deliveryFee: order.get("deliveryFee"),
+        serviceFee: order.get("serviceFee"),
+        tipGhs: order.get("tipGhs"),
+      })
     );
-    order.set("awaitingPriceConfirmation", false);
-    order.set("pricesConfirmedAt", new Date());
-
+    order.set("awaitingPriceConfirmation", priced.stillWaiting);
+    if (!priced.stillWaiting) order.set("pricesConfirmedAt", new Date());
     await order.save();
 
     const newTotal = order.get("grandTotal") || 0;
@@ -468,11 +460,14 @@ const confirmCustomItemPrices = async (req: Request, res: Response) => {
       });
     }
 
-    notifyCustomerOfPriceChange(order, previousTotal, newTotal).catch((e) =>
-      console.error("Failed to notify customer of confirmed prices", e)
-    );
+    // One message once every price is known, not one per item.
+    if (!priced.stillWaiting) {
+      notifyCustomerOfPriceChange(order, previousTotal, newTotal).catch((e) =>
+        console.error("Failed to notify customer of confirmed prices", e)
+      );
+    }
 
-    return res.json(order);
+    return res.json(isSuperadmin ? order : orderForStaff(order));
   } catch (error) {
     console.error(error);
     return res.status(500).json({ message: "Failed to confirm item prices" });

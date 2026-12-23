@@ -16,6 +16,15 @@ const menuItemSchema = new mongoose.Schema({
   soldCount30d: { type: Number, default: 0, min: 0 },
 });
 
+const momoPayoutSchema = new mongoose.Schema(
+  {
+    network: { type: String, default: "" },
+    number: { type: String, default: "" },
+    accountName: { type: String, default: "" },
+  },
+  { _id: false }
+);
+
 export type MenuItemType = InferSchemaType<typeof menuItemSchema>;
 
 // models/restaurant.js
@@ -34,11 +43,9 @@ const restaurantSchema = new mongoose.Schema({
     close: { type: String, default: "20:00" },
     days: { type: [String], default: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] },
   },
-  momoPayout: {
-    network: { type: String, default: "" },
-    number: { type: String, default: "" },
-    accountName: { type: String, default: "" },
-  },
+  // Left out of every query unless asked for with "+momoPayout": shops are
+  // served publicly and inside customer orders.
+  momoPayout: { type: momoPayoutSchema, default: () => ({}), select: false },
   isOpen: { type: Boolean, default: true },
   category: { type: String, default: "" },
   acceptRate: { type: Number, default: 1, min: 0, max: 1 },

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { settledAtPlugin } from "./plugins/settledAt";
 
 const staticOrderSchema = new mongoose.Schema({
     staticOrder: {
@@ -78,6 +79,8 @@ const staticOrderSchema = new mongoose.Schema({
 staticOrderSchema.index({ deliveryPersonnel: 1, status: 1 });
 staticOrderSchema.index({ status: 1, createdAt: -1 });
 staticOrderSchema.index({ deliveryPersonnel: 1, updatedAt: -1 });
+
+staticOrderSchema.plugin(settledAtPlugin, { statuses: ["paid", "delivered"] });
 
 const StaticOrder = mongoose.model("StaticOrder", staticOrderSchema);
 export default StaticOrder;

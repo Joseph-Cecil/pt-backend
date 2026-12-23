@@ -7,6 +7,7 @@ import UserSettings from "../models/UserSettings";
 import User from "../models/user";
 import SystemSetting from "../models/systemSetting";
 import { AD_RATE_CARD_GHS, AD_SLOT_WEEKS_AHEAD, AD_SOURCE_COOKIE, type AdPlacement } from "../config/adRates";
+import { isFestiveThemeId, resolveBannerImage } from "../config/festiveThemes";
 import { findAreaByIdOrSlugOrName } from "../services/geo";
 import {
   campaignAreaMatches,
@@ -35,7 +36,8 @@ const publicCampaign = (campaign: {
   _id: unknown;
   placement: string;
   area?: string | null;
-  imageUrl: string;
+  festiveTheme?: string | null;
+  imageUrl?: string | null;
   headline: string;
   startsAt: Date;
   endsAt: Date;
@@ -54,7 +56,7 @@ const publicCampaign = (campaign: {
     id: String(campaign._id),
     placement: campaign.placement,
     area: campaign.area ?? null,
-    imageUrl: campaign.imageUrl,
+    ...resolveBannerImage(campaign),
     headline: campaign.headline,
     startsAt: campaign.startsAt,
     endsAt: campaign.endsAt,
@@ -214,7 +216,8 @@ export const serveAd = async (req: Request, res: Response) => {
         status: string;
         impressions?: number;
         _id: unknown;
-        imageUrl: string;
+        festiveTheme?: string | null;
+        imageUrl?: string | null;
         headline: string;
         vendor?: unknown;
       }>
@@ -275,7 +278,13 @@ export const bookAd = async (req: Request, res: Response) => {
     const headline = String(req.body.headline || "").trim();
     const imageUrl = String(req.body.imageUrl || "").trim();
     if (!headline) return res.status(400).json({ message: "Headline is required" });
-    if (!imageUrl) return res.status(400).json({ message: "Image is required" });
+    // A festive theme supplies the artwork only. It never affects the dates below.
+    const themeRaw = req.body.festiveTheme || null;
+    if (themeRaw !== null && !isFestiveThemeId(themeRaw)) {
+      return res.status(400).json({ message: "Unknown festive banner" });
+    }
+    const festiveTheme = themeRaw;
+    if (!imageUrl && !festiveTheme) return res.status(400).json({ message: "Image is required" });
 
     const weekFrom = req.body.weekStart || req.body.startsAt;
     if (!weekFrom) {
@@ -315,7 +324,8 @@ export const bookAd = async (req: Request, res: Response) => {
       vendor: restaurant._id,
       placement,
       area: areaName,
-      imageUrl,
+      festiveTheme,
+      imageUrl: imageUrl || undefined,
       headline,
       startsAt,
       endsAt,
@@ -488,7 +498,11 @@ export const patchAdminAd = async (req: Request, res: Response) => {
     if (!campaign) return res.status(404).json({ message: "Advert not found" });
 
     if (typeof req.body.headline === "string") campaign.headline = req.body.headline.trim();
-    if (typeof req.body.imageUrl === "string") campaign.imageUrl = req.body.imageUrl.trim();
+    if (typeof req.body.imageUrl === "string") {
+      campaign.imageUrl = req.body.imageUrl.trim();
+      // An image set by an admin replaces the artwork, so it must not stay hidden behind a theme.
+      if (campaign.imageUrl) campaign.set("festiveTheme", null);
+    }
     if (typeof req.body.endsAt === "string") {
       const endsAt = new Date(req.body.endsAt);
       if (!Number.isNaN(endsAt.getTime())) campaign.endsAt = endsAt;

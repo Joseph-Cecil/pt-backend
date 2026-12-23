@@ -8,17 +8,17 @@ import {
   forgotPasswordSchema,
   resetPasswordSchema,
   changePasswordSchema,
-  otpSendSchema,
-  otpVerifySchema,
 } from "../middleware/validation";
-import { forgotPasswordLimiter, otpSendLimiter } from "../middleware/authRateLimits";
+import {
+  credentialLimiter,
+  forgotPasswordLimiter,
+  registerLimiter,
+} from "../middleware/authRateLimits";
 
 const router = express.Router();
 
-router.post("/register", validateBody(registerSchema), AuthController.register);
-router.post("/login", validateBody(loginSchema), AuthController.login);
-router.post("/otp/send", otpSendLimiter, validateBody(otpSendSchema), AuthController.otpSend);
-router.post("/otp/verify", validateBody(otpVerifySchema), AuthController.otpVerify);
+router.post("/register", registerLimiter, validateBody(registerSchema), AuthController.register);
+router.post("/login", credentialLimiter, validateBody(loginSchema), AuthController.login);
 router.post("/logout", AuthController.logout);
 
 router.post(
@@ -27,10 +27,11 @@ router.post(
   validateBody(forgotPasswordSchema),
   AuthController.forgotPassword
 );
-router.post("/reset-password", validateBody(resetPasswordSchema), AuthController.resetPassword);
+router.post("/reset-password", credentialLimiter, validateBody(resetPasswordSchema), AuthController.resetPassword);
 router.get("/me", authenticate, AuthController.me);
 router.post(
   "/change-password",
+  credentialLimiter,
   authenticate,
   validateBody(changePasswordSchema),
   AuthController.changePassword

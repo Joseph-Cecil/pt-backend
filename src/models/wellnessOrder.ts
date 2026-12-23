@@ -32,6 +32,8 @@ export interface WellnessOrderDocument extends Document {
   customRequest?: string;
   subtotal: number;
   deliveryFee: number;
+  promoCode?: string | null;
+  promoDiscountGhs?: number;
   totalAmount: number;
   user?: mongoose.Types.ObjectId;
   deliveryPersonnel?: mongoose.Types.ObjectId;
@@ -78,6 +80,8 @@ const wellnessOrderSchema = new Schema<WellnessOrderDocument>(
     customRequest: { type: String },
     subtotal: { type: Number, required: true },
     deliveryFee: { type: Number, required: true },
+    promoCode: { type: String, default: null },
+    promoDiscountGhs: { type: Number, default: 0, min: 0 },
     totalAmount: { type: Number, required: true },
     // Set when the order is placed by a signed-in customer, so it can appear in
     // their order list and they can be notified. Anonymous orders leave it null.

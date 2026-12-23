@@ -59,7 +59,11 @@ const orderSchema = new mongoose.Schema({
     ],
     // Items subtotal only — does NOT include delivery or service fees
     totalAmount:Number,
+    // What the customer pays for delivery (after any promo).
     deliveryFee: { type: Number, default: 0 },
+    // Promo discount absorbed by Ago — rider share is on deliveryFee + this.
+    promoCode: { type: String, default: null },
+    promoDiscountGhs: { type: Number, default: 0, min: 0 },
     serviceFee: { type: Number, default: 0 },
     // What the customer actually owes: items + delivery + service + tip.
     // Tip is excluded from vendor commission and rider delivery-share.

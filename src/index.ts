@@ -34,6 +34,7 @@ import groupOrderRoutes from "./routes/groupOrderRoutes";
 import shopPayoutRoutes from "./routes/shopPayoutRoutes";
 import binRoutes from "./routes/binRoutes";
 import reviewRoutes from "./routes/reviewRoutes";
+import promoRoutes from "./routes/promoRoutes";
 import User from "./models/user";
 import OtpChallenge from "./models/otpChallenge";
 import { csrfOriginCheck } from "./middleware/csrfOrigin";
@@ -156,6 +157,7 @@ app.use("/api/group-orders", groupOrderRoutes);
 app.use("/api/my/payouts", shopPayoutRoutes);
 app.use("/api/bin", binRoutes);
 app.use("/api/reviews", reviewRoutes);
+app.use("/api/promos", promoRoutes);
 
 // Unknown API paths return JSON. Express's default is an HTML page, which the
 // client's response.json() turns into an opaque parse error.

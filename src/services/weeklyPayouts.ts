@@ -123,7 +123,15 @@ export const computeRiderWeekBreakdown = async (
         _id: null,
         count: { $sum: 1 },
         // Actual quoted delivery fee (loyalty-waived fees are 0 — correct).
-        totalFees: { $sum: { $ifNull: ["$deliveryFee", rates.perOrderBaseFee] } },
+        // Promo discounts are added back: Ago absorbs them, not the rider.
+        totalFees: {
+          $sum: {
+            $add: [
+              { $ifNull: ["$deliveryFee", rates.perOrderBaseFee] },
+              { $ifNull: ["$promoDiscountGhs", 0] },
+            ],
+          },
+        },
         // Tips (dash) are 100% rider, never commissioned.
         totalTips: { $sum: { $ifNull: ["$tipGhs", 0] } },
       },
@@ -157,7 +165,9 @@ export const computeRiderWeekBreakdown = async (
       $group: {
         _id: null,
         count: { $sum: 1 },
-        totalFees: { $sum: { $ifNull: ["$deliveryFee", 10] } },
+        totalFees: {
+          $sum: { $add: [{ $ifNull: ["$deliveryFee", 10] }, { $ifNull: ["$promoDiscountGhs", 0] }] },
+        },
       },
     },
   ]);
@@ -167,7 +177,9 @@ export const computeRiderWeekBreakdown = async (
       $group: {
         _id: null,
         count: { $sum: 1 },
-        totalFees: { $sum: { $ifNull: ["$deliveryFee", 15] } },
+        totalFees: {
+          $sum: { $add: [{ $ifNull: ["$deliveryFee", 15] }, { $ifNull: ["$promoDiscountGhs", 0] }] },
+        },
       },
     },
   ]);

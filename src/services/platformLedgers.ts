@@ -121,7 +121,10 @@ export const upsertBinFeesForWeek = async (start: Date, end: Date) => {
       $group: {
         _id: { user: "$collectorUser", partner: "$collectorPartner" },
         jobs: { $sum: 1 },
-        gross: { $sum: { $ifNull: ["$feeGhs", 0] } },
+        gross: {
+          $sum: { $add: [{ $ifNull: ["$feeGhs", 0] }, { $ifNull: ["$promoDiscountGhs", 0] }] },
+        },
+        promo: { $sum: { $ifNull: ["$promoDiscountGhs", 0] } },
       },
     },
   ]);
@@ -133,6 +136,9 @@ export const upsertBinFeesForWeek = async (start: Date, end: Date) => {
     const settled = await BinPlatformFee.findOne({ collectorKey, weekStart: start, isPaid: true });
     if (settled) continue;
     const gross = round2(Number(g.gross) || 0);
+    // Collector only took the discounted fee in cash, and Ago absorbs the
+    // promo — so it comes off what they owe (can go negative = Ago owes them).
+    const promoDiscountGhs = round2(Number(g.promo) || 0);
     await BinPlatformFee.findOneAndUpdate(
       { collectorKey, weekStart: start },
       {
@@ -143,7 +149,8 @@ export const upsertBinFeesForWeek = async (start: Date, end: Date) => {
           jobsCount: Number(g.jobs) || 0,
           grossCollectedGhs: gross,
           feePct: binPlatformFeePct,
-          amountDue: round2(gross * binPlatformFeePct),
+          promoDiscountGhs,
+          amountDue: round2(gross * binPlatformFeePct - promoDiscountGhs),
         },
         $setOnInsert: { currency: "GHS", isPaid: false, paidAt: null },
       },
@@ -196,15 +203,27 @@ export const computeTeamPlatformShare = async (
   };
 
   const [shop, stat, gas, wellness, momo] = await Promise.all([
-    sumOf(Order, { status: { $in: ["paid", "delivered"] } }, { $ifNull: ["$deliveryFee", rates.perOrderBaseFee] }),
+    sumOf(
+      Order,
+      { status: { $in: ["paid", "delivered"] } },
+      { $add: [{ $ifNull: ["$deliveryFee", rates.perOrderBaseFee] }, { $ifNull: ["$promoDiscountGhs", 0] }] }
+    ),
     sumOf(
       StaticOrder,
       { status: { $in: ["paid", "delivered"] } },
       { $ifNull: ["$quote.deliveryFeeGhs", rates.perOrderBaseFee] },
       { $ifNull: ["$quote.shoppingFeeGhs", 0] }
     ),
-    sumOf(GasOrder, { status: "delivered" }, { $ifNull: ["$deliveryFee", 10] }),
-    sumOf(WellnessOrder, { status: "delivered" }, { $ifNull: ["$deliveryFee", 15] }),
+    sumOf(
+      GasOrder,
+      { status: "delivered" },
+      { $add: [{ $ifNull: ["$deliveryFee", 10] }, { $ifNull: ["$promoDiscountGhs", 0] }] }
+    ),
+    sumOf(
+      WellnessOrder,
+      { status: "delivered" },
+      { $add: [{ $ifNull: ["$deliveryFee", 15] }, { $ifNull: ["$promoDiscountGhs", 0] }] }
+    ),
     sumOf(MobileMoneyRequest, { status: "completed" }, { $ifNull: ["$fee", 0] }),
   ]);
 

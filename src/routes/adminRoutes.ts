@@ -1,4 +1,5 @@
 import express from "express";
+import multer from "multer";
 import AdminController, {
   getSettings,
   updateSettings,
@@ -29,8 +30,24 @@ import {
   moderateAdminReview,
   deleteAdminReview,
 } from "../controllers/ReviewController";
+import {
+  listPromos,
+  createPromo,
+  updatePromo,
+  deletePromo,
+  uploadPromoBannerImage,
+} from "../controllers/PromoController";
 
 const router = express.Router();
+
+const promoBannerUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) cb(null, true);
+    else cb(new Error("Banner must be a JPG, PNG or WebP image"));
+  },
+});
 
 router.get("/orders", authenticate, authorize("superadmin"), AdminController.getAllOrders);
 router.get("/orders/:orderId", authenticate, authorize("superadmin"), AdminController.getOrder);
@@ -86,5 +103,21 @@ router.post("/whatsapp/flush", authenticate, authorize("superadmin"), flushWhats
 router.get("/reviews", authenticate, authorize("superadmin"), listAdminReviews);
 router.patch("/reviews/:reviewId", authenticate, authorize("superadmin"), moderateAdminReview);
 router.delete("/reviews/:reviewId", authenticate, authorize("superadmin"), deleteAdminReview);
+
+router.get("/promos", authenticate, authorize("superadmin"), listPromos);
+router.post("/promos", authenticate, authorize("superadmin"), createPromo);
+router.patch("/promos/:promoId", authenticate, authorize("superadmin"), updatePromo);
+router.delete("/promos/:promoId", authenticate, authorize("superadmin"), deletePromo);
+router.post(
+  "/promos/:promoId/banner-image",
+  authenticate,
+  authorize("superadmin"),
+  (req, res, next) =>
+    promoBannerUpload.single("image")(req, res, (err: unknown) => {
+      if (err) return res.status(400).json({ message: (err as Error).message });
+      next();
+    }),
+  uploadPromoBannerImage
+);
 
 export default router;

@@ -24,6 +24,7 @@ const binPlatformFeeSchema = new mongoose.Schema(
     weekEnd: { type: Date, required: true },
     jobsCount: { type: Number, default: 0 },
     grossCollectedGhs: { type: Number, default: 0 },
+    promoDiscountGhs: { type: Number, default: 0 },
     feePct: { type: Number, required: true },
     amountDue: { type: Number, default: 0 },
     currency: { type: String, default: "GHS" },

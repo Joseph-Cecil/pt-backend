@@ -23,6 +23,7 @@ export const quoteStaticTotals = (input: {
     goodsEstimateGhs,
     shoppingFeeGhs,
     deliveryFeeGhs,
+    promoDiscountGhs: 0,
     totalGhs: roundMoney(goodsEstimateGhs + shoppingFeeGhs + deliveryFeeGhs),
   };
 };

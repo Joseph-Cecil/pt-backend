@@ -13,6 +13,7 @@ import {
 import { quoteStaticTotals } from "../services/staticQuote";
 import { staticFeeToLock } from "../services/weeklyPayouts";
 import { logger } from "../utils/logger";
+import { PromoError, claimPromoForOrder, computePromoDiscount } from "../services/promos";
 import { v2 as cloudinary } from "cloudinary";
 
 const createStaticOrder = async (req: Request, res: Response) => {
@@ -64,7 +65,10 @@ const createStaticOrder = async (req: Request, res: Response) => {
     }
 
     const hasMedia = Boolean(safeVoice || photos.length > 0);
+    const promo = await claimPromoForOrder(req.body.promoCode, "static");
     const newStaticOrder = new StaticOrder({
+      promoCode: promo?.code ?? null,
+      promoDiscountPct: promo?.discountPct ?? 0,
       staticOrder: String(
         listText ||
           (safeVoice
@@ -129,6 +133,7 @@ const createStaticOrder = async (req: Request, res: Response) => {
 
     res.status(201).json(newStaticOrder.toObject());
   } catch (error: any) {
+    if (error instanceof PromoError) return res.status(400).json({ message: error.message });
     console.error("Error posting Static Order to backend:", error);
     if (error.name === "ValidationError") {
       res.status(400).json({ message: "Validation Error", details: error });
@@ -297,7 +302,7 @@ export const updateStaticOrderByDelivery = async (req: Request, res: Response) =
 // the customer's name and phone number — the point of tracking is progress, and
 // a tracking response is the wrong place to re-disclose personal details.
 const PUBLIC_TRACKING_FIELDS =
-  "_id staticOrder deliveryLocation additionalInfo status createdAt updatedAt trackingId voiceNoteUrl photoUrls mediaExpiresAt quote";
+  "_id staticOrder deliveryLocation additionalInfo status createdAt updatedAt trackingId voiceNoteUrl photoUrls mediaExpiresAt quote promoCode";
 
 // Minimal summary returned for unauthenticated phone-number lookups so a
 // caller who only knows a phone number cannot read addresses, shopping lists,
@@ -438,6 +443,13 @@ export const quoteStaticOrder = async (req: Request, res: Response) => {
       shoppingFeeGhs: Number(req.body.shoppingFeeGhs ?? feeDefaults.staticShoppingFeeGhs),
       deliveryFeeGhs: Number(req.body.deliveryFeeGhs ?? feeDefaults.staticDeliveryFeeGhs),
     });
+
+    const promoPct = Number(order.get("promoDiscountPct")) || 0;
+    if (promoPct > 0) {
+      const { discountGhs } = computePromoDiscount(totals.deliveryFeeGhs, promoPct);
+      totals.promoDiscountGhs = discountGhs;
+      totals.totalGhs = Math.round((totals.totalGhs - discountGhs) * 100) / 100;
+    }
 
     order.set("quote", {
       ...totals,

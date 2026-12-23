@@ -21,6 +21,14 @@ import {
 import SavedAddress from "../models/savedAddress";
 import { resolveAttributedCampaign, bumpAttributedOrder } from "./AdsController";
 import { AD_SOURCE_COOKIE } from "../config/adRates";
+import {
+  PromoError,
+  computePromoDiscount,
+  consumePromoUse,
+  findUsablePromo,
+  normalizePromoCode,
+  type AppliedPromo,
+} from "../services/promos";
 
 // Client-generated ids for items the customer described themselves
 export const CUSTOM_ITEM_PREFIX = "custom-";
@@ -97,6 +105,7 @@ type CheckoutSessionRequest = {
   totalAmount: number;
   restaurantId: string;
   tipGhs?: number;
+  promoCode?: string;
   channel?: "app" | "whatsapp";
   deliveryAreaId?: string;
   savedAddressId?: string;
@@ -253,14 +262,29 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       }
     }
 
-    // Referred friend gets the admin-configured % off delivery on their first order.
+    // Delivery discounts never stack: a referred friend's first-order discount
+    // and a promo code compete, and the larger one wins. A free loyalty
+    // delivery already beats both.
+    let promoCode: string | null = null;
+    let promoDiscountGhs = 0;
     if (deliveryFee > 0 && !loyaltyCreditApplied) {
+      let promo: AppliedPromo | null = null;
+      if (normalizePromoCode(checkoutSessionRequest.promoCode)) {
+        try {
+          promo = await findUsablePromo(checkoutSessionRequest.promoCode, "shop");
+        } catch (err) {
+          if (err instanceof PromoError) return res.status(400).json({ message: err.message });
+          throw err;
+        }
+      }
+
       const {
         getReferralFirstOrderDiscountPct,
         computeReferralFirstOrderDeliveryFee,
       } = await import("../services/referral");
-      const discountPct = await getReferralFirstOrderDiscountPct();
-      if (discountPct > 0) {
+      const referralPct = await getReferralFirstOrderDiscountPct();
+      let referralApplied = false;
+      if (referralPct > 0 && (!promo || referralPct > promo.discountPct)) {
         const referredFirst = await User.findOneAndUpdate(
           {
             _id: req.userId,
@@ -272,9 +296,20 @@ const createCheckoutSession = async (req: Request, res: Response) => {
           { new: true }
         );
         if (referredFirst) {
-          const { finalFee } = computeReferralFirstOrderDeliveryFee(deliveryFee, discountPct);
+          const { finalFee } = computeReferralFirstOrderDeliveryFee(deliveryFee, referralPct);
           deliveryFee = finalFee;
+          referralApplied = true;
         }
+      }
+
+      if (promo && !referralApplied) {
+        if (!(await consumePromoUse(promo.promoId))) {
+          return res.status(400).json({ message: "That promo code has just run out" });
+        }
+        const applied = computePromoDiscount(deliveryFee, promo.discountPct);
+        deliveryFee = applied.finalFee;
+        promoDiscountGhs = applied.discountGhs;
+        promoCode = promo.code;
       }
     }
 
@@ -325,6 +360,8 @@ const createCheckoutSession = async (req: Request, res: Response) => {
       deliveryDetails: checkoutSessionRequest.deliveryDetails,
       totalAmount: calculatedTotal,
       deliveryFee,
+      promoCode,
+      promoDiscountGhs,
       serviceFee,
       tipGhs,
       grandTotal,

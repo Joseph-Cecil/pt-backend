@@ -46,7 +46,10 @@ const binRequestSchema = new mongoose.Schema(
     /** Municipal truck skipped them — urgent catch-up. */
     missedUs: { type: Boolean, default: false },
     notes: { type: String, default: "" },
+    // What the customer pays (after any promo). Collector split uses feeGhs + promoDiscountGhs.
     feeGhs: { type: Number, required: true, min: 0 },
+    promoCode: { type: String, default: null },
+    promoDiscountGhs: { type: Number, default: 0, min: 0 },
     status: {
       type: String,
       enum: BIN_STATUSES,

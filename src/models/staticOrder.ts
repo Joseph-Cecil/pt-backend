@@ -36,10 +36,16 @@ const staticOrderSchema = new mongoose.Schema({
     photoUrls: { type: [String], default: [] },
     photoPublicIds: { type: [String], default: [] },
     mediaExpiresAt: { type: Date, default: null, index: true },
+    // Claimed at request time; the % is snapshotted so the quote applies it
+    // even if the promo is later edited or switched off.
+    promoCode: { type: String, default: null },
+    promoDiscountPct: { type: Number, default: 0, min: 0, max: 100 },
     quote: {
         goodsEstimateGhs: { type: Number, min: 0 },
         shoppingFeeGhs: { type: Number, min: 0 },
+        // Pre-promo fee: rider share is computed on this, so Ago absorbs promos.
         deliveryFeeGhs: { type: Number, min: 0 },
+        promoDiscountGhs: { type: Number, min: 0, default: 0 },
         totalGhs: { type: Number, min: 0 },
         quotedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
         quotedAt: { type: Date },

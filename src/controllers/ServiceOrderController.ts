@@ -13,6 +13,7 @@ import UserSettings from "../models/UserSettings";
 import { logAdminAction } from "../utils/audit";
 import { redactWellnessForList } from "../services/wellnessDiscretion";
 import { resolveServiceFeeConfig } from "../services/serviceFees";
+import { PromoError, claimPromoForOrder, computePromoDiscount } from "../services/promos";
 
 const ADMIN_EMAIL =
   process.env.ADMIN_ALERT_EMAIL ||
@@ -148,7 +149,10 @@ export const createGasOrder = async (req: Request, res: Response) => {
     const fillAmountGhs = Math.round(item.fillAmountGhs * 100) / 100;
     const subtotal = fillAmountGhs;
     const cylinderFees = 0;
-    const gasDeliveryFee = fees.gasDeliveryFeeGhs;
+    const promo = await claimPromoForOrder(req.body.promoCode, "gas");
+    const { finalFee: gasDeliveryFee, discountGhs: promoDiscountGhs } = promo
+      ? computePromoDiscount(fees.gasDeliveryFeeGhs, promo.discountPct)
+      : { finalFee: fees.gasDeliveryFeeGhs, discountGhs: 0 };
     const totalAmount = subtotal + gasDeliveryFee;
     const trackingId = generateTrackingId("GAS");
 
@@ -172,6 +176,8 @@ export const createGasOrder = async (req: Request, res: Response) => {
       paymentMethod: paymentMethod ?? "cash",
       subtotal,
       deliveryFee: gasDeliveryFee,
+      promoCode: promo?.code ?? null,
+      promoDiscountGhs,
       cylinderFees,
       totalAmount,
       trackingId,
@@ -190,11 +196,14 @@ export const createGasOrder = async (req: Request, res: Response) => {
       trackingId,
       status: order.status,
       totalAmount,
+      deliveryFee: gasDeliveryFee,
+      promoDiscountGhs,
       fillAmountGhs,
       receiptReminder:
         "When the cylinder comes back, ask the rider for the plant receipt before they leave.",
     });
   } catch (error: any) {
+    if (error instanceof PromoError) return res.status(400).json({ message: error.message });
     console.error("createGasOrder error", error);
     return res
       .status(500)
@@ -289,7 +298,10 @@ export const createWellnessOrder = async (req: Request, res: Response) => {
     }
 
     const fees = await resolveServiceFeeConfig();
-    const wellnessDeliveryFee = fees.wellnessDeliveryFeeGhs;
+    const promo = await claimPromoForOrder(req.body.promoCode, "wellness");
+    const { finalFee: wellnessDeliveryFee, discountGhs: promoDiscountGhs } = promo
+      ? computePromoDiscount(fees.wellnessDeliveryFeeGhs, promo.discountPct)
+      : { finalFee: fees.wellnessDeliveryFeeGhs, discountGhs: 0 };
     const totalAmount = subtotal + wellnessDeliveryFee;
     const trackingId = generateTrackingId("WEL");
 
@@ -310,6 +322,8 @@ export const createWellnessOrder = async (req: Request, res: Response) => {
       customRequest,
       subtotal,
       deliveryFee: wellnessDeliveryFee,
+      promoCode: promo?.code ?? null,
+      promoDiscountGhs,
       totalAmount,
       trackingId,
       hiddenFromHistory: hide,
@@ -328,8 +342,11 @@ export const createWellnessOrder = async (req: Request, res: Response) => {
       trackingId,
       status: order.status,
       totalAmount,
+      deliveryFee: wellnessDeliveryFee,
+      promoDiscountGhs,
     });
   } catch (error: any) {
+    if (error instanceof PromoError) return res.status(400).json({ message: error.message });
     console.error("createWellnessOrder error", error);
     return res
       .status(500)

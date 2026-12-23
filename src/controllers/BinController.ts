@@ -5,6 +5,7 @@ import BinRequest, { BIN_STATUSES } from "../models/binRequest";
 import BinCollectorPartner from "../models/binCollectorPartner";
 import User from "../models/user";
 import { resolveBinFeeGhs, type BinWindow } from "../config/binFees";
+import { PromoError, claimPromoForOrder, computePromoDiscount } from "../services/promos";
 import { generateTrackingId } from "../utils/tracking";
 import { toE164Gh } from "../utils/phone";
 import {
@@ -64,12 +65,16 @@ export const createBinRequest = async (req: Request, res: Response) => {
     }
 
     const { window, missedUs } = normalizeWindow(data.preferredWindow, data.missedUs);
-    const feeGhs = await resolveBinFeeGhs({
+    const baseFeeGhs = await resolveBinFeeGhs({
       loadType: data.loadType,
       bagCount: data.bagCount,
       window,
       missedUs,
     });
+    const promo = await claimPromoForOrder(req.body.promoCode, "bin");
+    const { finalFee: feeGhs, discountGhs: promoDiscountGhs } = promo
+      ? computePromoDiscount(baseFeeGhs, promo.discountPct)
+      : { finalFee: baseFeeGhs, discountGhs: 0 };
 
     const localPhone =
       toE164Gh(data.phoneNumber)?.replace(/^\+233/, "0") || data.phoneNumber;
@@ -87,6 +92,8 @@ export const createBinRequest = async (req: Request, res: Response) => {
       missedUs,
       notes: data.notes || "",
       feeGhs,
+      promoCode: promo?.code ?? null,
+      promoDiscountGhs,
       status: "pending",
       statusHistory: [{ status: "pending", changedAt: new Date() }],
       trackingId: generateTrackingId("BIN"),
@@ -98,6 +105,7 @@ export const createBinRequest = async (req: Request, res: Response) => {
 
     return res.status(201).json(bin);
   } catch (err: any) {
+    if (err instanceof PromoError) return res.status(400).json({ message: err.message });
     console.error("createBinRequest", err);
     return res.status(500).json({ message: err.message || "Failed to create bin request" });
   }

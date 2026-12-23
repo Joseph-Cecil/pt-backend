@@ -76,7 +76,7 @@ export const computeRiderDayExpected = async (
         deliveryPersonnel: riderOid,
         status: { $in: ["paid", "delivered"] },
         updatedAt: { $gte: start, $lte: end },
-      }).select("paidAmount grandTotal totalAmount deliveryFee tipGhs"),
+      }).select("paidAmount grandTotal totalAmount deliveryFee promoDiscountGhs tipGhs"),
       StaticOrder.find({
         deliveryPersonnel: riderOid,
         status: { $in: ["paid", "delivered"] },
@@ -86,12 +86,12 @@ export const computeRiderDayExpected = async (
         deliveryPersonnel: riderOid,
         status: "delivered",
         updatedAt: { $gte: start, $lte: end },
-      }).select("deliveryFee totalAmount"),
+      }).select("deliveryFee promoDiscountGhs totalAmount"),
       WellnessOrder.find({
         deliveryPersonnel: riderOid,
         status: "delivered",
         updatedAt: { $gte: start, $lte: end },
-      }).select("deliveryFee totalAmount"),
+      }).select("deliveryFee promoDiscountGhs totalAmount"),
       MobileMoneyRequest.find({
         deliveryPersonnel: riderOid,
         status: "completed",
@@ -114,6 +114,8 @@ export const computeRiderDayExpected = async (
       (o as any).deliveryFee == null
         ? rates.perOrderBaseFee
         : Number((o as any).deliveryFee) || 0;
+    // Cash collected is net of promo; rider share is on the full fee.
+    shopFees += Number((o as any).promoDiscountGhs) || 0;
     tips += Number((o as any).tipGhs) || 0;
   }
 
@@ -141,7 +143,7 @@ export const computeRiderDayExpected = async (
       (o as any).deliveryFee == null ? 10 : Number((o as any).deliveryFee) || 0;
     const total = Number((o as any).totalAmount) || fee;
     gasCollected += total;
-    gasFees += fee;
+    gasFees += fee + (Number((o as any).promoDiscountGhs) || 0);
   }
 
   let wellnessCollected = 0;
@@ -151,7 +153,7 @@ export const computeRiderDayExpected = async (
       (o as any).deliveryFee == null ? 15 : Number((o as any).deliveryFee) || 0;
     const total = Number((o as any).totalAmount) || fee;
     wellnessCollected += total;
-    wellnessFees += fee;
+    wellnessFees += fee + (Number((o as any).promoDiscountGhs) || 0);
   }
 
   let momoFees = 0;

@@ -33,6 +33,8 @@ export interface GasOrderDocument extends Document {
   paymentMethod?: string;
   subtotal: number;
   deliveryFee: number;
+  promoCode?: string | null;
+  promoDiscountGhs?: number;
   cylinderFees: number;
   totalAmount: number;
   user?: mongoose.Types.ObjectId;
@@ -80,6 +82,8 @@ const gasOrderSchema = new Schema<GasOrderDocument>(
     paymentMethod: { type: String, default: "cash" },
     subtotal: { type: Number, required: true },
     deliveryFee: { type: Number, required: true },
+    promoCode: { type: String, default: null },
+    promoDiscountGhs: { type: Number, default: 0, min: 0 },
     cylinderFees: { type: Number, required: true },
     totalAmount: { type: Number, required: true },
     // Set when the order is placed by a signed-in customer, so it can appear in

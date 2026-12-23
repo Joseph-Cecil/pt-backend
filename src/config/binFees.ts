@@ -39,3 +39,22 @@ export const quoteBinFeeGhs = (input: BinQuoteInput): number => {
 
   return Math.min(BIN_FEE_MAX_GHS, Math.max(BIN_FEE_MIN_GHS, fee));
 };
+
+/**
+ * Live booking fee: uses the superadmin's flat system-wide `binBookingFeeGhs`
+ * from Settings when set, otherwise falls back to the tiered default above.
+ */
+export const resolveBinFeeGhs = async (input: BinQuoteInput): Promise<number> => {
+  try {
+    // Lazy import keeps quoteBinFeeGhs unit tests free of mongoose setup.
+    const { default: Settings } = await import("../models/settings");
+    const doc = await Settings.findOne().select("binBookingFeeGhs").lean();
+    const override = (doc as { binBookingFeeGhs?: unknown } | null)?.binBookingFeeGhs;
+    if (typeof override === "number" && Number.isFinite(override) && override >= 0) {
+      return Math.round(override * 100) / 100;
+    }
+  } catch {
+    // Fall back to default tiered pricing if Settings lookup fails
+  }
+  return quoteBinFeeGhs(input);
+};

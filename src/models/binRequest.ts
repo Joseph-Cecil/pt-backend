@@ -46,7 +46,7 @@ const binRequestSchema = new mongoose.Schema(
     /** Municipal truck skipped them — urgent catch-up. */
     missedUs: { type: Boolean, default: false },
     notes: { type: String, default: "" },
-    feeGhs: { type: Number, required: true, min: 5, max: 30 },
+    feeGhs: { type: Number, required: true, min: 0 },
     status: {
       type: String,
       enum: BIN_STATUSES,

@@ -323,6 +323,7 @@ export const updateSettings = async (req: Request, res: Response) => {
       momoFeeCapGhs,
       crossAreaFeesGhs,
       binPlatformFeePercentage,
+      binBookingFeeGhs,
       handlerSharePercentage,
       referralFirstOrderDeliveryDiscountPct,
       gasCylinderPricesGhs,
@@ -351,6 +352,11 @@ export const updateSettings = async (req: Request, res: Response) => {
       if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
         settings.set(key, val);
       }
+    }
+    if (binBookingFeeGhs === null) {
+      settings.set("binBookingFeeGhs", null);
+    } else if (typeof binBookingFeeGhs === "number" && Number.isFinite(binBookingFeeGhs) && binBookingFeeGhs >= 0) {
+      settings.set("binBookingFeeGhs", Math.round(binBookingFeeGhs * 100) / 100);
     }
     const pctFields: Array<[string, unknown]> = [
       ["binPlatformFeePercentage", binPlatformFeePercentage],

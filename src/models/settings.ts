@@ -6,6 +6,8 @@ const settingsSchema = new mongoose.Schema({
   mobileMoneyFeeSharePercentage: { type: Number, default: 60 },
   weeklyShopFeeGhs: { type: Number, default: 50 },
   binPlatformFeePercentage: { type: Number, default: 70 },
+  /** Optional flat system-wide bin booking fee (₵). Null uses the tiered ₵8–₵30 defaults. */
+  binBookingFeeGhs: { type: Number, default: null },
   handlerSharePercentage: { type: Number, default: 10 },
   gasDeliveryFeeGhs: { type: Number, default: 10 },
   wellnessDeliveryFeeGhs: { type: Number, default: 15 },

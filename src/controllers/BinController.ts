@@ -4,7 +4,7 @@ import { z } from "zod";
 import BinRequest, { BIN_STATUSES } from "../models/binRequest";
 import BinCollectorPartner from "../models/binCollectorPartner";
 import User from "../models/user";
-import { quoteBinFeeGhs, type BinWindow } from "../config/binFees";
+import { resolveBinFeeGhs, type BinWindow } from "../config/binFees";
 import { generateTrackingId } from "../utils/tracking";
 import { toE164Gh } from "../utils/phone";
 import {
@@ -46,7 +46,7 @@ export const quoteBinFee = async (req: Request, res: Response) => {
     req.query.window,
     req.query.missedUs === "true" || req.query.missedUs === "1"
   );
-  const feeGhs = quoteBinFeeGhs({ loadType, bagCount, window, missedUs });
+  const feeGhs = await resolveBinFeeGhs({ loadType, bagCount, window, missedUs });
   return res.json({ feeGhs, loadType, bagCount, window, missedUs });
 };
 
@@ -64,7 +64,7 @@ export const createBinRequest = async (req: Request, res: Response) => {
     }
 
     const { window, missedUs } = normalizeWindow(data.preferredWindow, data.missedUs);
-    const feeGhs = quoteBinFeeGhs({
+    const feeGhs = await resolveBinFeeGhs({
       loadType: data.loadType,
       bagCount: data.bagCount,
       window,
